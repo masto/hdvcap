@@ -1,0 +1,88 @@
+# hdvcap
+
+Bulk capture of HDV (and DV) tapes from a Sony HVR-M10 over FireWire, in the tape's
+original format, with a log of everything found on each tape.
+
+Requires **macOS 15 Sequoia or earlier**: Apple removed FireWire in macOS 26.
+
+## Build
+
+```sh
+swift build -c release
+cp .build/release/hdvcap /usr/local/bin/    # optional
+```
+
+Needs Xcode (tested with Xcode 26.3 on Apple Silicon).
+
+## One-time setup on a new Mac
+
+```sh
+hdvcap config --library /Volumes/Tapes/hdv --ntfy-topic <your-topic>
+hdvcap doctor
+hdvcap notify-test
+```
+
+- The terminal app needs **Camera** permission (System Settings > Privacy & Security > Camera).
+- If `doctor` says another process holds the deck, quit Final Cut / iMovie / QuickTime /
+  video-call apps and run `sudo killall AVCAssistant`.
+- On the deck: `VCR HDV/DV` = `AUTO`, `i.LINK CONV` = `OFF`.
+
+## Capturing
+
+```sh
+hdvcap run
+```
+
+For each tape it tells you the next ID (T001, T002, …) to write on the cassette, waits for
+you to insert it, then rewinds, captures to the physical end of the tape, rewinds again and
+sends a phone notification. The M10 ignores remote eject, so you press EJECT and swap.
+Stop the session with Ctrl-C.
+
+Other commands: `status`, `doctor`, `cleaned` (reset the head-cleaning counter), `eject`,
+`config`, `notify-test`. `hdvcap help` lists the options.
+
+## What ends up in the library
+
+```
+library.json              next tape ID, head-hours counters
+hdvcap.log                session log
+T001/
+  T001_s01.m2t            raw MPEG-2 transport stream (HDV) or .dv (DV), one per segment
+  tape.json               summary: segments, timecode runs, scenes, error bursts, gaps
+  events.jsonl            journal of everything that happened, one JSON object per line
+  capture.log             the same story in plain text
+  attempt-1/              files from an earlier, interrupted attempt (if any)
+```
+
+A new **segment** starts only when the tape's format changes. Inside a segment, `tape.json`
+lists each **timecode run** (a stretch of continuous timecode, with byte offsets and
+recording dates), each **scene** (recording date jumps while timecode continues), each
+**error burst** and each **gap** (no data, then data again).
+
+## When things go wrong
+
+| Situation | What happens |
+|---|---|
+| Crash, kill, power cut | The partial file stays playable. The next `hdvcap run` reports the interrupted tape and, if it is still in the deck, offers to capture it again; old files move to `attempt-N/`. |
+| Stream errors, dropouts | Logged with position; capture continues. |
+| Blank stretches | Logged; the tape plays on to its physical end. |
+| Deck stops by itself | The tool tries to resume, then checks whether the tape is really at its end. If not, the tape is marked incomplete. |
+| STOP or PAUSE pressed on the deck | Play resumes; the spot is logged. |
+| Rewind, fast-forward or scan pressed on the deck | The tool stops the deck and captures the tape again from the start (up to three attempts). |
+| Deck goes into record | Stopped immediately; session ends with an urgent notification. |
+| Deck unplugged, disk full, write error | Session ends with an urgent notification; files so far are kept. |
+
+## Not done yet
+
+- DV and mixed DV/HDV tapes: implemented but never tested on a real DV tape. A format
+  change mid-tape may lose a second or two at the boundary; the position is logged.
+- Re-capturing logged bad sections.
+- Not yet seen on hardware: a badly damaged tape, the deck stopping mid-tape on its own,
+  a deck that goes into record, and an unplugged deck.
+
+## Credits
+
+- `Sources/CAVC/avs/` is Apple's AVCVideoServices sample code (Apple sample-code licence,
+  see `Sources/CAVC/avs/NOTICE.md`), as vendored by [tapecap](https://github.com/xingrz/tapecap).
+- `Sources/CAVC/dvmeta.*` is from tapecap (MIT, `Sources/CAVC/LICENSE-tapecap`), extended
+  here for the M10's metadata layout.
