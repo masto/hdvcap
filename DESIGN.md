@@ -3,8 +3,9 @@
 Bulk capture of HDV/DV tapes from a Sony HVR-M10U over FireWire on macOS 15.
 Status: original design draft, 2026-12-04. Build steps 1–4 are now implemented; see README.md
 for current behaviour. Differences from this draft: the deck rejects remote eject (the operator
-presses EJECT); "no cassette" reads `60 7F`; blank tape is always played through to the
-physical end; a blank gap does not start a new segment (it is logged as a gap in the same file);
+presses EJECT); "no cassette" reads `60 7F`; after 60 s of blank tape the tool
+fast-forwards watching the deck's timecode (readable during fast-forward and rewind) and either
+finishes at the physical end or resumes in a new segment just before the next recording;
 `recapture` and `clean` are not built (`cleaned` resets the counter).
 
 ## 1. What the hardware tests showed

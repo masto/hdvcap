@@ -34,7 +34,7 @@ hdvcap run
 ```
 
 For each tape it tells you the next ID (T001, T002, …) to write on the cassette, waits for
-you to insert it, then rewinds, captures to the physical end of the tape, rewinds again and
+you to insert it, then rewinds, captures everything recorded on the tape, rewinds again and
 sends a phone notification. The M10 ignores remote eject, so you press EJECT and swap.
 Stop the session with Ctrl-C.
 
@@ -54,7 +54,8 @@ T001/
   attempt-1/              files from an earlier, interrupted attempt (if any)
 ```
 
-A new **segment** starts only when the tape's format changes. Inside a segment, `tape.json`
+A new **segment** starts when the tape's format changes, and after each blank stretch that
+was skipped by fast-forward (see below). Inside a segment, `tape.json`
 lists each **timecode run** (a stretch of continuous timecode, with byte offsets and
 recording dates), each **scene** (recording date jumps while timecode continues), each
 **error burst** and each **gap** (no data, then data again).
@@ -65,7 +66,7 @@ recording dates), each **scene** (recording date jumps while timecode continues)
 |---|---|
 | Crash, kill, power cut | The partial file stays playable. The next `hdvcap run` reports the interrupted tape and, if it is still in the deck, offers to capture it again; old files move to `attempt-N/`. |
 | Stream errors, dropouts | Logged with position; capture continues. |
-| Blank stretches | Logged; the tape plays on to its physical end. |
+| Blank stretches | Short ones are played through and logged as gaps. After 60 s of blank (no data and no timecode) the tool fast-forwards while watching the deck's timecode. If the tape runs out, the tape is complete. If a recording turns up, it rewinds into the blank just before it and captures on into a new segment. Each search is listed under `blankSearches` in `tape.json`. Change the threshold with `hdvcap config --blank-search <seconds>`; `0` plays every tape to its physical end. |
 | Deck stops by itself | The tool tries to resume, then checks whether the tape is really at its end. If not, the tape is marked incomplete. |
 | STOP or PAUSE pressed on the deck | Play resumes; the spot is logged. |
 | Rewind, fast-forward or scan pressed on the deck | The tool stops the deck and captures the tape again from the start (up to three attempts). |
@@ -74,8 +75,12 @@ recording dates), each **scene** (recording date jumps while timecode continues)
 
 ## Not done yet
 
-- DV and mixed DV/HDV tapes: implemented but never tested on a real DV tape. A format
-  change mid-tape may lose a second or two at the boundary; the position is logged.
+- DV and mixed DV/HDV tapes work when a blank stretch separates the formats (tested on a
+  prepared tape). A format change with no gap is untested and may lose a second or two at
+  the boundary; the position is logged.
+- In one test run the DV segments received no data; it did not happen again in four more
+  runs. If the deck reads timecode while no data arrives, the receiver is now restarted and
+  the event is logged (`receiver_stalled`); that recovery has not been seen working on hardware.
 - Re-capturing logged bad sections.
 - Not yet seen on hardware: a badly damaged tape, the deck stopping mid-tape on its own,
   a deck that goes into record, and an unplugged deck.

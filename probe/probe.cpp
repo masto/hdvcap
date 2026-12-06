@@ -143,6 +143,55 @@ int main(int argc, char **argv)
                 usleep(200000);
             }
         }
+        else if (step.compare(0, 3, "tc:") == 0)
+        {
+            // Fast poll of transport + timecode only; prints each transition between
+            // blank and timecode, and the timecode once a second otherwise.
+            double dur = atof(step.c_str() + 3), start = Now(), lastPrint = 0;
+            std::string lastTr; int lastBlank = -1; int polls = 0;
+            while (Now() - start < dur)
+            {
+                std::string tr = Send(dev, kInquiries[0].cmd, 4, true);
+                std::string tc = Send(dev, kInquiries[2].cmd, 8, true);
+                polls++;
+                int blank = tc.find("FF FF FF FF") != std::string::npos;
+                if (tr != lastTr) { printf("%7.2f transport %s\n", Now() - t0, tr.c_str()); lastTr = tr; }
+                if (blank != lastBlank || (!blank && Now() - lastPrint >= 1.0))
+                {
+                    printf("%7.2f tc %s%s\n", Now() - t0, tc.c_str(), blank != lastBlank ? "  <--" : "");
+                    lastBlank = blank; lastPrint = Now();
+                }
+                usleep(30000);
+            }
+            printf("%7.2f (%d polls in %.0f s)\n", Now() - t0, polls, dur);
+        }
+        else if (step.compare(0, 5, "land:") == 0)
+        {
+            // Rewind until the timecode has been blank for <arg> seconds, stop, play,
+            // and report how long play takes to reach timecode again.
+            double hold = atof(step.c_str() + 5);
+            const UInt8 rew[] = {0x00, kTape, 0xC4, 0x65}, stop[] = {0x00, kTape, 0xC4, 0x60},
+                        play[] = {0x00, kTape, 0xC3, 0x75};
+            auto blankNow = [&]{ return Send(dev, kInquiries[2].cmd, 8, true).find("FF FF FF FF") != std::string::npos; };
+            auto state = [&]{ return Send(dev, kInquiries[0].cmd, 4, true); };
+            printf("%7.2f rew %s\n", Now() - t0, Send(dev, rew, 4).c_str());
+            double blankSince = 0, start = Now();
+            while (Now() - start < 120)
+            {
+                if (blankNow()) { if (!blankSince) { blankSince = Now(); printf("%7.2f blank\n", Now() - t0); }
+                                  if (Now() - blankSince >= hold) break; }
+                else blankSince = 0;
+                if (Now() - start > 3 && state() == "0C 20 C4 60") { printf("%7.2f hit start of tape\n", Now() - t0); break; }
+                usleep(30000);
+            }
+            printf("%7.2f stop %s\n", Now() - t0, Send(dev, stop, 4).c_str());
+            while (state() != "0C 20 C4 60") usleep(50000);
+            printf("%7.2f stopped; play %s\n", Now() - t0, Send(dev, play, 4).c_str());
+            double p0 = Now();
+            while (Now() - p0 < 180 && blankNow()) usleep(30000);
+            printf("%7.2f timecode after %.1f s of play: %s\n", Now() - t0, Now() - p0,
+                   Send(dev, kInquiries[2].cmd, 8, true).c_str());
+        }
         else if (step.compare(0, 4, "raw:") == 0)
         {
             UInt8 cmd[64]; UInt32 n = 0;

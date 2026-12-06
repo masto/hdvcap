@@ -49,6 +49,7 @@ final class Session {
             for attempt in 1...3 {
                 let capture = TapeCapture(deck: deck, library: library, id: id)
                 capture.testLimit = testLimit
+                capture.blankSearchAfter = config.blankSearchSeconds
                 outcome = capture.run()
                 record = capture.finalRecord
                 library.state.headSecondsSinceCleaning += capture.headSeconds
@@ -190,6 +191,9 @@ final class Session {
         let formats = Set(r.segments.map { $0.format.rawValue.uppercased() }).sorted().joined(separator: "+")
         var parts = ["\(durationString(r.totalCaptureSeconds)) played", sizeString(r.totalBytes), formats,
                      "\(runs) timecode run(s)", "\(r.totalErrors) error(s)"]
+        if let searches = r.blankSearches, !searches.isEmpty {
+            parts.append("\(searches.count) blank stretch(es) skipped")
+        }
         if r.unexpectedStops > 0 { parts.append("\(r.unexpectedStops) unexpected stop(s)") }
         return parts.joined(separator: ", ")
     }

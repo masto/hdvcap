@@ -36,6 +36,19 @@ struct GapRecord: Codable {
     var timecodeBefore: String?
 }
 
+/// One fast-forward over blank tape.
+struct BlankSearchRecord: Codable {
+    var afterSegment: String?
+    var lastTimecode: String?
+    /// Seconds of blank tape played at normal speed before the search began.
+    var blankPlayedSeconds: Double
+    var windSeconds: Double
+    /// "end-of-tape" or "found-recording".
+    var result: String
+    var foundTimecode: String?
+    var at: String
+}
+
 struct VideoInfo: Codable {
     var width: Int
     var height: Int
@@ -82,6 +95,7 @@ struct TapeRecord: Codable {
     var finishedAt: String?
     var segments: [SegmentRecord] = []
     var unexpectedStops: Int = 0
+    var blankSearches: [BlankSearchRecord]?
 
     var totalBytes: UInt64 { segments.reduce(0) { $0 + $1.bytes } }
     var totalErrors: UInt64 {

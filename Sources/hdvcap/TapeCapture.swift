@@ -30,7 +30,13 @@ final class TapeCapture {
     private let pollInterval = 0.25
     /// Testing aid: treat the tape as finished after this many seconds of capture.
     var testLimit: Double?
+    /// Testing aid: skip the initial rewind (set HDVCAP_START_HERE=1).
+    private let startHere = ProcessInfo.processInfo.environment["HDVCAP_START_HERE"] == "1"
     private var dataStoppedLogged = false
+    /// Seconds of blank tape before fast-forwarding to look for more material; 0 = never.
+    var blankSearchAfter: Double = 60
+    private var blankSearchCount = 0
+    private let maxBlankSearches = 40
 
     init(deck: Deck, library: Library, id: String) {
         self.deck = deck
@@ -93,11 +99,15 @@ final class TapeCapture {
     }
 
     private func capture() -> TapeOutcome {
-        log("\(id): rewinding to the start.")
-        switch wind(rewind: true, timeout: 400) {
-        case .reachedEnd: break
-        case .interrupted: return .fatal("Interrupted during rewind.")
-        case .failed(let why): return .incomplete("Rewind failed: \(why)")
+        if startHere {
+            log("\(id): TEST MODE: starting from the tape's current position.")
+        } else {
+            log("\(id): rewinding to the start.")
+            switch wind(rewind: true, timeout: 400) {
+            case .reachedEnd: break
+            case .interrupted: return .fatal("Interrupted during rewind.")
+            case .failed(let why): return .incomplete("Rewind failed: \(why)")
+            }
         }
 
         // Find out what the tape holds before the real pass: a stopped deck always claims DV.
@@ -108,7 +118,7 @@ final class TapeCapture {
         log("\(id): tape starts as \(detected.format.rawValue.uppercased()) (\(detected.raw)).")
         journal.record("format_detected", ["format": detected.format.rawValue, "raw": detected.raw])
 
-        if case .interrupted = wind(rewind: true, timeout: 120) { return .fatal("Interrupted during rewind.") }
+        if !startHere, case .interrupted = wind(rewind: true, timeout: 120) { return .fatal("Interrupted during rewind.") }
 
         // Receiver first, then play, so the first frames off the tape are caught.
         do { try openSegment(format: detected.format, signalMode: detected.signalMode) }
@@ -127,6 +137,8 @@ final class TapeCapture {
         var lastStatus = Date.distantPast
         var mismatchPolls = 0
         var noStatePolls = 0
+        var blankPolls = 0
+        var stalledPolls = 0
         let playStart = Date()
         defer { playSeconds += Date().timeIntervalSince(playStart) }
 
@@ -156,7 +168,9 @@ final class TapeCapture {
             if stats.bytes > 0, stats.since_data > 5, !dataStoppedLogged {
                 dataStoppedLogged = true
                 let last = Timecode(stats.tc)?.description ?? "unknown"
-                log("\(id): no data since timecode \(last) (blank or unreadable tape); still playing to the end.")
+                log("\(id): no data since timecode \(last) (blank or unreadable tape)"
+                    + (blankSearchAfter > 0 ? "; will fast-forward to look for more after \(Int(blankSearchAfter)) s."
+                                            : "; still playing to the end."))
                 journal.record("data_stopped", ["last_timecode": last, "bytes": stats.bytes])
             } else if stats.since_data < 1 {
                 dataStoppedLogged = false
@@ -176,6 +190,28 @@ final class TapeCapture {
             guard ts.stable else { continue }
 
             if ts.isPlayingForward {
+                // Long blank stretch: wind ahead instead of playing it. The deck's own timecode
+                // readout must be blank too, so a format mismatch is never mistaken for blank tape.
+                if blankSearchAfter > 0, blankSearchCount < maxBlankSearches,
+                   stats.since_data > blankSearchAfter, deck.timecode() == nil {
+                    blankPolls += 1
+                    if blankPolls >= 8 {
+                        blankPolls = 0
+                        switch searchBlank(stats) {
+                        case .resumed:
+                            mismatchPolls = 0
+                            lastSync = Date(); lastCheckpoint = Date()
+                            continue
+                        case .endOfTape: return .complete
+                        case .interrupted: return .fatal("Stopped by the operator (Ctrl-C).")
+                        case .disturbed(let why): return .restart(why)
+                        case .failed(let why): return .incomplete(why)
+                        case .fatal(let why): return .fatal(why)
+                        }
+                    }
+                } else {
+                    blankPolls = 0
+                }
                 // Follow format changes (DV <-> HDV on one tape), but only once the current
                 // receiver has gone quiet, so a deck guessing on blank tape cannot cost data.
                 if let out = deck.outputFormat(),
@@ -194,6 +230,24 @@ final class TapeCapture {
                     }
                 } else {
                     mismatchPolls = 0
+                    // The deck reads timecode in the format we expect, yet nothing arrives:
+                    // the receiver has lost the stream. Start a fresh one.
+                    if stats.since_data > 3, let out = deck.outputFormat(), let tc = deck.timecode() {
+                        stalledPolls += 1
+                        if stalledPolls >= 8 {
+                            stalledPolls = 0
+                            log("\(id): the deck is playing recorded tape (timecode \(tc)) but no data has arrived for "
+                                + "\(Int(stats.since_data)) s; restarting the receiver. A few seconds before \(tc) are missing.")
+                            journal.record("receiver_stalled", ["deck_timecode": tc.description, "since_data": stats.since_data,
+                                                                "raw": out.raw, "dv_wrong_mode": stats.dv_wrong_mode])
+                            record.unexpectedStops += 1
+                            if stats.bytes == 0 { _ = endSegmentForSearch() } else { closeSegment(because: "receiver stalled") }
+                            do { try openSegment(format: out.format, signalMode: out.signalMode) }
+                            catch { return .fatal("Could not restart capture after the receiver stalled: \(error)") }
+                        }
+                    } else {
+                        stalledPolls = 0
+                    }
                 }
                 continue
             }
@@ -229,6 +283,194 @@ final class TapeCapture {
             _ = waitForStop(timeout: 30, requireMotion: false)
             return .restart("The tape was moved with the deck's controls at \(where_).")
         }
+    }
+
+    // MARK: - Blank-tape search
+
+    private enum SearchResult {
+        case resumed, endOfTape, interrupted
+        case disturbed(String), failed(String), fatal(String)
+    }
+
+    /// Called after a long stretch of blank tape. Fast-forwards while watching the deck's
+    /// timecode readout. If the tape runs out, the capture is complete. If timecode shows up,
+    /// rewinds into the blank just before it and resumes capture in a new segment.
+    private func searchBlank(_ stats: cavc_stats) -> SearchResult {
+        Log.shared.clearStatus()
+        blankSearchCount += 1
+        let lastTimecode = stats.bytes > 0 ? Timecode(stats.tc)?.description : nil
+        let blankPlayed = stats.since_data
+        let prevFormat = currentFormat, prevMode = currentSignalMode
+        log("\(id): \(Int(blankPlayed)) s of blank tape"
+            + (lastTimecode.map { " after timecode \($0)" } ?? " from the start of this segment")
+            + "; fast-forwarding to look for more recordings.")
+        journal.record("blank_search_start", ["last_timecode": lastTimecode ?? "", "blank_played": blankPlayed])
+
+        let afterSegment = endSegmentForSearch()
+        var search = BlankSearchRecord(afterSegment: afterSegment, lastTimecode: lastTimecode,
+                                       blankPlayedSeconds: blankPlayed, windSeconds: 0, result: "", at: nowISO())
+        func finish(_ result: String, found: Timecode? = nil) {
+            search.result = result
+            search.foundTimecode = found?.description
+            record.blankSearches = (record.blankSearches ?? []) + [search]
+            library.saveTape(record)
+            journal.record("blank_search_end", ["result": result, "wind_seconds": search.windSeconds,
+                                                "found_timecode": found?.description ?? ""])
+        }
+
+        deck.stop()
+        _ = waitForStop(timeout: 15, requireMotion: false)
+        if interrupted { return .interrupted }
+        guard deck.fastForward() else {
+            finish("failed")
+            return .failed("The deck rejected fast-forward during the blank-tape search; the rest of the tape was not checked.")
+        }
+
+        // 1. Wind forward until timecode appears or the tape ends.
+        let windStart = Date()
+        var sawWinding = false, hits = 0
+        var found: Timecode?
+        var lastState = Date.distantPast, lastStatus = Date.distantPast
+        while found == nil {
+            pause(0.04)
+            let now = Date(), elapsed = now.timeIntervalSince(windStart)
+            if interrupted { deck.stop(); return .interrupted }
+            if deck.isGone { return .fatal("The deck disappeared from the FireWire bus.") }
+            if let tc = deck.timecode(), sawWinding {
+                hits += 1
+                if hits >= 2 { found = tc; break }
+            } else {
+                hits = 0
+            }
+            if now.timeIntervalSince(lastState) >= 0.25 {
+                lastState = now
+                if let ts = deck.transportState() {
+                    if ts.isWinding { sawWinding = true }
+                    else if ts.stable, ts.isStopped, sawWinding || elapsed > 4 {
+                        search.windSeconds = elapsed
+                        finish("end-of-tape")
+                        journal.record("end_of_tape", ["last_timecode": lastTimecode ?? ""])
+                        log("\(id): reached the physical end of the tape after \(Int(elapsed)) s of fast-forward; "
+                            + "nothing more is recorded on it.")
+                        return .endOfTape
+                    } else if ts.stable, !ts.isStopped {
+                        deck.stop()
+                        _ = waitForStop(timeout: 30, requireMotion: false)
+                        finish("disturbed")
+                        return .disturbed("The deck's controls were used during the blank-tape search (\(ts)).")
+                    }
+                }
+            }
+            if elapsed > 400 {
+                deck.stop()
+                _ = waitForStop(timeout: 15, requireMotion: false)
+                finish("failed")
+                return .failed("Fast-forward did not reach the end of the tape within 400 s; the rest was not checked.")
+            }
+            if now.timeIntervalSince(lastStatus) >= 1 {
+                lastStatus = now
+                Log.shared.status("\(id) blank tape: fast-forwarding to look for more recordings (\(Int(elapsed)) s)")
+            }
+        }
+        Log.shared.clearStatus()
+        search.windSeconds = Date().timeIntervalSince(windStart)
+        deck.stop()
+        _ = waitForStop(timeout: 15, requireMotion: false)
+        log("\(id): found a recording (timecode \(found!)) after \(Int(search.windSeconds)) s of fast-forward; "
+            + "going back to its start.")
+
+        // 2. We are now a little way into the recording. Ask the deck what format it is.
+        var format = (format: prevFormat, signalMode: prevMode)
+        var sawTimecode = false
+        if deck.play() {
+            let start = Date()
+            var candidate: (format: TapeFormat, signalMode: UInt8, raw: String)?
+            var since = Date()
+            while Date().timeIntervalSince(start) < 8 {
+                pause(0.1)
+                if interrupted { deck.stop(); return .interrupted }
+                guard let ts = deck.transportState(), ts.stable, ts.isPlayingForward,
+                      deck.timecode() != nil, let out = deck.outputFormat() else { continue }
+                sawTimecode = true
+                if let c = candidate, c.format == out.format, c.signalMode == out.signalMode {
+                    if Date().timeIntervalSince(since) >= 1 { format = (out.format, out.signalMode); break }
+                } else {
+                    candidate = out
+                    since = Date()
+                }
+            }
+            playSeconds += Date().timeIntervalSince(start)
+            deck.stop()
+            _ = waitForStop(timeout: 15, requireMotion: false)
+        }
+
+        // 3. Rewind until the timecode has gone blank again: that is the gap before the recording.
+        guard deck.rewind() else {
+            finish("failed")
+            return .failed("The deck rejected rewind during the blank-tape search.")
+        }
+        let rewStart = Date()
+        let rewLimit = search.windSeconds * 1.5 + 30
+        var blankSince: Date?
+        var sawMotion = false
+        var hitStart = false
+        lastState = .distantPast
+        while true {
+            pause(0.04)
+            let now = Date(), elapsed = now.timeIntervalSince(rewStart)
+            if interrupted { deck.stop(); return .interrupted }
+            if deck.isGone { return .fatal("The deck disappeared from the FireWire bus.") }
+            if deck.timecode() != nil {
+                sawTimecode = true
+                blankSince = nil
+            } else if sawTimecode, sawMotion {
+                if blankSince == nil { blankSince = now }
+                if now.timeIntervalSince(blankSince!) >= 0.5 { break }
+            }
+            if now.timeIntervalSince(lastState) >= 0.25 {
+                lastState = now
+                if let ts = deck.transportState() {
+                    if ts.isWinding { sawMotion = true }
+                    else if ts.stable, ts.isStopped, sawMotion || elapsed > 4 { hitStart = true; break }
+                }
+            }
+            if elapsed > rewLimit { break }
+        }
+        deck.stop()
+        _ = waitForStop(timeout: 15, requireMotion: false)
+        if hitStart {
+            log("\(id): the rewind ran back to the start of the tape; material already captured will be captured again.")
+        }
+
+        // 4. Receiver first, then play, as at the start of the tape.
+        do { try openSegment(format: format.format, signalMode: format.signalMode) }
+        catch {
+            finish("failed")
+            return .fatal("Could not restart capture after the blank-tape search: \(error)")
+        }
+        guard deck.play() else {
+            finish("failed")
+            return .failed("The deck rejected the play command after the blank-tape search.")
+        }
+        finish("found-recording", found: found)
+        dataStoppedLogged = false
+        log("\(id): playing again from the blank just before the recording, as "
+            + "\(format.format.rawValue.uppercased()), into \(record.segments.last?.file ?? "a new segment").")
+        return .resumed
+    }
+
+    /// Closes the current segment ahead of a blank-tape search. A segment that never received
+    /// any data (blank leader) is dropped altogether. Returns the file name kept, if any.
+    private func endSegmentForSearch() -> String? {
+        guard segmentOpen, let seg = record.segments.last else { return record.segments.last?.file }
+        let empty = deck.stats().bytes == 0
+        closeSegment(because: "blank tape")
+        guard empty else { return seg.file }
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(seg.file))
+        record.segments.removeLast()
+        library.saveTape(record)
+        journal.record("segment_dropped", ["file": seg.file, "reason": "no data before blank-tape search"])
+        return record.segments.last?.file
     }
 
     private enum StopResolution { case resumed, endOfTape, stuck(String), interrupted }
@@ -362,7 +604,8 @@ final class TapeCapture {
         record.segments.append(SegmentRecord(file: name, format: format,
                                              signalMode: String(format: "0x%02X", signalMode), startedAt: nowISO()))
         library.saveTape(record)
-        journal.record("segment_start", ["file": name, "format": format.rawValue])
+        journal.record("segment_start", ["file": name, "format": format.rawValue,
+                                         "signal_mode": String(format: "0x%02X", signalMode)])
     }
 
     private func closeSegment(because reason: String) {
@@ -382,7 +625,8 @@ final class TapeCapture {
         record.segments[i].endedAt = nowISO()
         record.segments[i].endedBecause = reason
         library.saveTape(record)
-        journal.record("segment_end", ["file": record.segments[i].file, "bytes": stats.bytes, "reason": reason])
+        journal.record("segment_end", ["file": record.segments[i].file, "bytes": stats.bytes, "reason": reason,
+                                       "dv_wrong_mode": stats.dv_wrong_mode, "dv_dropped": stats.dv_dropped])
     }
 
     private func updateSegmentTotals(_ s: cavc_stats) {

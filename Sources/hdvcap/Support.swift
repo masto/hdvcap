@@ -130,6 +130,9 @@ struct Config: Codable {
     var ntfyServer: String = "https://ntfy.sh"
     /// Head-running hours after which a cleaning reminder is shown.
     var cleaningHours: Double = 50
+    /// Seconds of blank tape after which the tool fast-forwards to look for more material.
+    /// 0 turns the search off (every tape then plays to its physical end).
+    var blankSearchSeconds: Double = 60
 
     static var url: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hdvcap/config.json")
@@ -153,6 +156,7 @@ struct Config: Codable {
         ntfyTopic = try c.decodeIfPresent(String.self, forKey: .ntfyTopic)
         ntfyServer = try c.decodeIfPresent(String.self, forKey: .ntfyServer) ?? "https://ntfy.sh"
         cleaningHours = try c.decodeIfPresent(Double.self, forKey: .cleaningHours) ?? 50
+        blankSearchSeconds = try c.decodeIfPresent(Double.self, forKey: .blankSearchSeconds) ?? 60
     }
 }
 

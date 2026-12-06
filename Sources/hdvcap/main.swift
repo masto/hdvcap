@@ -1,3 +1,4 @@
+import CAVC
 import Foundation
 
 let usage = """
@@ -10,6 +11,7 @@ let usage = """
       hdvcap eject                    eject the tape
       hdvcap cleaned                  record that the heads were just cleaned
       hdvcap config [--library <dir>] [--ntfy-topic <topic>] [--ntfy-server <url>] [--cleaning-hours <n>]
+                    [--blank-search <seconds, 0 = off>]
       hdvcap notify-test              send a test notification
 
     options:
@@ -133,6 +135,57 @@ case "doctor":
     }
     exit(ok ? 0 : 1)
 
+case "rawcap":
+    // Debugging aid: hdvcap rawcap <hdv|dv> <dv signal mode, hex> <seconds> <file>
+    // Starts the receiver, plays from the current position and prints receiver counters.
+    let land = flag("--land"), prime = flag("--prime")
+    guard args.count == 4, let fmt = TapeFormat(rawValue: args[0]), let mode = UInt8(args[1], radix: 16),
+          let secs = Double(args[2]) else { fail("usage: hdvcap rawcap <hdv|dv> <mode hex> <seconds> <file>", code: 64) }
+    let deck = openDeck()
+    if land || prime {
+        if prime {   // open and close an HDV receiver first, as a search after an HDV segment does
+            do { try deck.startStream(format: .hdv, dvMode: 0, path: args[3] + ".prime") } catch { fail("\(error)") }
+            pause(3); deck.stopStream()
+            try? FileManager.default.removeItem(atPath: args[3] + ".prime")
+        }
+        if land {
+            deck.rewind()
+            var seen = false, blankSince: Date?
+            while !interrupted {
+                pause(0.04)
+                if deck.timecode() != nil { seen = true; blankSince = nil }
+                else if seen { if blankSince == nil { blankSince = Date() }
+                               if Date().timeIntervalSince(blankSince!) >= 0.5 { break } }
+            }
+            deck.stop(); pause(3)
+            print("landed in blank; deck tc \(deck.timecode()?.description ?? "-")")
+        }
+    }
+    do { try deck.startStream(format: fmt, dvMode: mode, path: args[3]) } catch { fail("\(error)") }
+    deck.play()
+    let t0 = Date()
+    while Date().timeIntervalSince(t0) < secs, !interrupted {
+        pause(1)
+        let s = deck.stats()
+        let out = deck.outputFormat()?.raw ?? "?"
+        print("bytes \(s.bytes) units \(s.units) dropped \(s.dv_dropped) corrupt \(s.dv_corrupt) wrongMode \(s.dv_wrong_mode) "
+              + "tc \(Timecode(s.tc)?.description ?? "-") deck tc \(deck.timecode()?.description ?? "-") \(out)")
+        while let e = deck.nextEvent() { if Int(e.type) == CAVC_EV_STREAM_MSG { print("  receiver message \(e.a) param \(e.b)") } }
+    }
+    deck.stopStream()
+    if let n = ProcessInfo.processInfo.environment["HDVCAP_CYCLES"].flatMap(Int.init) {
+        for i in 2...max(2, n) {
+            let path = args[3] + ".\(i)"
+            try? FileManager.default.removeItem(atPath: path)
+            do { try deck.startStream(format: fmt, dvMode: mode, path: path) } catch { fail("\(error)") }
+            pause(4)
+            print("stream \(i): bytes \(deck.stats().bytes) deck tc \(deck.timecode()?.description ?? "-")")
+            deck.stopStream()
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+    deck.stop()
+
 case "eject":
     let deck = openDeck()
     print(deck.eject() ? "Ejecting." : "The deck did not accept the eject command.")
@@ -153,12 +206,17 @@ case "config":
         guard let h = Double(v), h > 0 else { fail("--cleaning-hours needs a positive number") }
         config.cleaningHours = h
     }
+    if let v = option("--blank-search") {
+        guard let n = Double(v), n == 0 || n >= 45 else { fail("--blank-search needs 0 (off) or at least 45 seconds") }
+        config.blankSearchSeconds = n
+    }
     guard args.isEmpty else { fail("Unknown argument: \(args[0])\n\n\(usage)", code: 64) }
     do { try config.save() } catch { fail("Could not save \(Config.url.path): \(error.localizedDescription)") }
     print("library:         \(config.library ?? "(not set)")")
     print("ntfy topic:      \(config.ntfyTopic ?? "(not set)")")
     print("ntfy server:     \(config.ntfyServer)")
     print("cleaning hours:  \(config.cleaningHours)")
+    print("blank search:    " + (config.blankSearchSeconds > 0 ? "after \(Int(config.blankSearchSeconds)) s of blank tape" : "off"))
 
 case "notify-test":
     guard config.ntfyTopic != nil else { fail("No ntfy topic set. Run: hdvcap config --ntfy-topic <topic>") }
