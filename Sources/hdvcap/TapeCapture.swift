@@ -40,15 +40,27 @@ final class TapeCapture {
     /// Called with (title, body) when the tape is reading badly; the session sends it to the phone.
     var onReadTrouble: ((String, String) -> Void)?
     private var readMonitor = ReadTroubleMonitor()
+    /// Head hours since cleaning when the capture starts, for the record.
+    var headHoursSinceCleaning: Double?
+    /// Recapture only: checks the first recording date seen. Returns why the tape looks wrong, or nil.
+    var checkRecDate: ((String) -> String?)?
+    private var recDateChecked = false
+    private var wrongTape: String?
 
-    init(deck: Deck, library: Library, id: String) {
+    /// With `recapture`, the files go to the tape's `recapture-N/` folder and the original
+    /// capture is left untouched.
+    init(deck: Deck, library: Library, id: String, recapture: Int? = nil) {
         self.deck = deck
         self.library = library
         self.id = id
-        dir = library.tapeDir(id)
+        dir = recapture.map { library.recaptureDir(id, $0) } ?? library.tapeDir(id)
         record = TapeRecord(id: id, status: .inProgress, attempt: 1,
                             deck: "\(deck.vendor) \(deck.name)", startedAt: nowISO())
+        record.recapture = recapture
     }
+
+    /// "T060", or "T060 recapture-1".
+    var label: String { record.recapture.map { "\(id) recapture-\($0)" } ?? id }
 
     var finalRecord: TapeRecord { record }
     var headSeconds: Double { playSeconds }
@@ -56,7 +68,8 @@ final class TapeCapture {
     // MARK: - Top level
 
     func run() -> TapeOutcome {
-        record.attempt = library.archiveAttempt(id)
+        record.attempt = library.archiveAttempt(in: dir)
+        record.headHoursSinceCleaning = headHoursSinceCleaning
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             journal = try Journal(dir.appendingPathComponent("events.jsonl"))
@@ -66,9 +79,10 @@ final class TapeCapture {
         }
         defer { Log.shared.tapeLog = nil }
 
-        library.saveTape(record)   // "in-progress" on disk before the tape moves
-        journal.record("tape_start", ["tape": id, "attempt": record.attempt, "deck": record.deck])
-        log("\(id): starting (attempt \(record.attempt)).")
+        library.saveTape(record, in: dir)   // "in-progress" on disk before the tape moves
+        journal.record("tape_start", ["tape": id, "attempt": record.attempt, "deck": record.deck,
+                                      "recapture": record.recapture ?? 0])
+        log("\(label): starting (attempt \(record.attempt)).")
 
         let outcome = capture()
 
@@ -84,10 +98,10 @@ final class TapeCapture {
             record.note = why
         }
         record.finishedAt = nowISO()
-        library.saveTape(record)
+        library.saveTape(record, in: dir)
         journal.record("tape_end", ["status": record.status.rawValue, "note": record.note ?? "",
                                     "bytes": record.totalBytes, "errors": record.totalErrors])
-        log("\(id): \(record.status.rawValue) — \(sizeString(record.totalBytes)) in \(record.segments.count) segment(s), "
+        log("\(label): \(record.status.rawValue) — \(sizeString(record.totalBytes)) in \(record.segments.count) segment(s), "
             + "\(record.totalErrors) error(s)" + (record.note.map { ". \($0)" } ?? "."))
 
         if case .complete = outcome { rewindForStorage() }
@@ -103,9 +117,9 @@ final class TapeCapture {
 
     private func capture() -> TapeOutcome {
         if startHere {
-            log("\(id): TEST MODE: starting from the tape's current position.")
+            log("\(label): TEST MODE: starting from the tape's current position.")
         } else {
-            log("\(id): rewinding to the start.")
+            log("\(label): rewinding to the start.")
             switch wind(rewind: true, timeout: 400) {
             case .reachedEnd: break
             case .interrupted: return .fatal("Interrupted during rewind.")
@@ -118,7 +132,7 @@ final class TapeCapture {
             if interrupted { return .fatal("Interrupted during format detection.") }
             return .incomplete("The deck would not play this tape.")
         }
-        log("\(id): tape starts as \(detected.format.rawValue.uppercased()) (\(detected.raw)).")
+        log("\(label): tape starts as \(detected.format.rawValue.uppercased()) (\(detected.raw)).")
         journal.record("format_detected", ["format": detected.format.rawValue, "raw": detected.raw])
 
         if !startHere, case .interrupted = wind(rewind: true, timeout: 120) { return .fatal("Interrupted during rewind.") }
@@ -151,6 +165,7 @@ final class TapeCapture {
             let stats = deck.stats()
 
             if interrupted { return .fatal("Stopped by the operator (Ctrl-C).") }
+            if let why = wrongTape { return .incomplete(why) }
             if deck.isGone { return .fatal("The deck disappeared from the FireWire bus.") }
             if stats.write_errno != 0 {
                 return .fatal("Writing to disk failed: \(String(cString: strerror(stats.write_errno))).")
@@ -161,7 +176,7 @@ final class TapeCapture {
             if now.timeIntervalSince(lastCheckpoint) >= 30 {
                 lastCheckpoint = now
                 updateSegmentTotals(stats)
-                library.saveTape(record)
+                library.saveTape(record, in: dir)
                 journal.record("checkpoint", ["bytes": stats.bytes, "timecode": Timecode(stats.tc)?.description ?? "",
                                               "errors": errorTotal(stats)])
             }
@@ -174,7 +189,7 @@ final class TapeCapture {
             if stats.bytes > 0, stats.since_data > 5, !dataStoppedLogged {
                 dataStoppedLogged = true
                 let last = Timecode(stats.tc)?.description ?? "unknown"
-                log("\(id): no data since timecode \(last) (blank or unreadable tape)"
+                log("\(label): no data since timecode \(last) (blank or unreadable tape)"
                     + (blankSearchAfter > 0 ? "; will fast-forward to look for more after \(Int(blankSearchAfter)) s."
                                             : "; still playing to the end."))
                 journal.record("data_stopped", ["last_timecode": last, "bytes": stats.bytes])
@@ -182,13 +197,13 @@ final class TapeCapture {
                 dataStoppedLogged = false
             }
             if let limit = testLimit, Date().timeIntervalSince(playStart) >= limit {
-                log("\(id): test limit of \(Int(limit)) s reached; treating as end of tape.")
+                log("\(label): test limit of \(Int(limit)) s reached; treating as end of tape.")
                 return .complete
             }
 
             guard let ts = deck.transportState() else {
                 noStatePolls += 1
-                if noStatePolls == 40 { log("\(id): the deck has not answered status requests for 10 s.") }
+                if noStatePolls == 40 { log("\(label): the deck has not answered status requests for 10 s.") }
                 if noStatePolls >= 240 { return .fatal("The deck stopped answering for 60 s.") }
                 continue
             }
@@ -226,7 +241,7 @@ final class TapeCapture {
                     mismatchPolls += 1
                     if mismatchPolls >= 3 {
                         mismatchPolls = 0
-                        log("\(id): format changed to \(out.format.rawValue.uppercased()) (\(out.raw)) near "
+                        log("\(label): format changed to \(out.format.rawValue.uppercased()) (\(out.raw)) near "
                             + "\(Timecode(stats.tc)?.description ?? "unknown timecode"); starting a new segment.")
                         journal.record("format_change", ["to": out.format.rawValue, "raw": out.raw,
                                                          "last_timecode": Timecode(stats.tc)?.description ?? ""])
@@ -242,7 +257,7 @@ final class TapeCapture {
                         stalledPolls += 1
                         if stalledPolls >= 8 {
                             stalledPolls = 0
-                            log("\(id): the deck is playing recorded tape (timecode \(tc)) but no data has arrived for "
+                            log("\(label): the deck is playing recorded tape (timecode \(tc)) but no data has arrived for "
                                 + "\(Int(stats.since_data)) s; restarting the receiver. A few seconds before \(tc) are missing.")
                             journal.record("receiver_stalled", ["deck_timecode": tc.description, "since_data": stats.since_data,
                                                                 "raw": out.raw, "dv_wrong_mode": stats.dv_wrong_mode])
@@ -269,7 +284,7 @@ final class TapeCapture {
                               + "Check the tape and set its write-protect tab.")
             }
             if ts.isPaused {
-                log("\(id): deck was paused at \(where_); resuming play.")
+                log("\(label): deck was paused at \(where_); resuming play.")
                 record.unexpectedStops += 1
                 deck.play()
                 pause(2)
@@ -284,7 +299,7 @@ final class TapeCapture {
                 }
             }
             // Rewinding, fast-forwarding or shuttling: someone used the deck's buttons.
-            log("\(id): the deck is \(ts) — its buttons were used during capture. Stopping it.")
+            log("\(label): the deck is \(ts) — its buttons were used during capture. Stopping it.")
             deck.stop()
             _ = waitForStop(timeout: 30, requireMotion: false)
             return .restart("The tape was moved with the deck's controls at \(where_).")
@@ -307,7 +322,7 @@ final class TapeCapture {
         let lastTimecode = stats.bytes > 0 ? Timecode(stats.tc)?.description : nil
         let blankPlayed = stats.since_data
         let prevFormat = currentFormat, prevMode = currentSignalMode
-        log("\(id): \(Int(blankPlayed)) s of blank tape"
+        log("\(label): \(Int(blankPlayed)) s of blank tape"
             + (lastTimecode.map { " after timecode \($0)" } ?? " from the start of this segment")
             + "; fast-forwarding to look for more recordings.")
         journal.record("blank_search_start", ["last_timecode": lastTimecode ?? "", "blank_played": blankPlayed])
@@ -319,7 +334,7 @@ final class TapeCapture {
             search.result = result
             search.foundTimecode = found?.description
             record.blankSearches = (record.blankSearches ?? []) + [search]
-            library.saveTape(record)
+            library.saveTape(record, in: dir)
             journal.record("blank_search_end", ["result": result, "wind_seconds": search.windSeconds,
                                                 "found_timecode": found?.description ?? ""])
         }
@@ -356,7 +371,7 @@ final class TapeCapture {
                         search.windSeconds = elapsed
                         finish("end-of-tape")
                         journal.record("end_of_tape", ["last_timecode": lastTimecode ?? ""])
-                        log("\(id): reached the physical end of the tape after \(Int(elapsed)) s of fast-forward; "
+                        log("\(label): reached the physical end of the tape after \(Int(elapsed)) s of fast-forward; "
                             + "nothing more is recorded on it.")
                         return .endOfTape
                     } else if ts.stable, !ts.isStopped {
@@ -375,14 +390,14 @@ final class TapeCapture {
             }
             if now.timeIntervalSince(lastStatus) >= 1 {
                 lastStatus = now
-                Log.shared.status("\(id) blank tape: fast-forwarding to look for more recordings (\(Int(elapsed)) s)")
+                Log.shared.status("\(label) blank tape: fast-forwarding to look for more recordings (\(Int(elapsed)) s)")
             }
         }
         Log.shared.clearStatus()
         search.windSeconds = Date().timeIntervalSince(windStart)
         deck.stop()
         _ = waitForStop(timeout: 15, requireMotion: false)
-        log("\(id): found a recording (timecode \(found!)) after \(Int(search.windSeconds)) s of fast-forward; "
+        log("\(label): found a recording (timecode \(found!)) after \(Int(search.windSeconds)) s of fast-forward; "
             + "going back to its start.")
 
         // 2. We are now a little way into the recording. Ask the deck what format it is.
@@ -445,7 +460,7 @@ final class TapeCapture {
         deck.stop()
         _ = waitForStop(timeout: 15, requireMotion: false)
         if hitStart {
-            log("\(id): the rewind ran back to the start of the tape; material already captured will be captured again.")
+            log("\(label): the rewind ran back to the start of the tape; material already captured will be captured again.")
         }
 
         // 4. Receiver first, then play, as at the start of the tape.
@@ -460,7 +475,7 @@ final class TapeCapture {
         }
         finish("found-recording", found: found)
         dataStoppedLogged = false
-        log("\(id): playing again from the blank just before the recording, as "
+        log("\(label): playing again from the blank just before the recording, as "
             + "\(format.format.rawValue.uppercased()), into \(record.segments.last?.file ?? "a new segment").")
         return .resumed
     }
@@ -474,7 +489,7 @@ final class TapeCapture {
         guard empty else { return seg.file }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(seg.file))
         record.segments.removeLast()
-        library.saveTape(record)
+        library.saveTape(record, in: dir)
         journal.record("segment_dropped", ["file": seg.file, "reason": "no data before blank-tape search"])
         return record.segments.last?.file
     }
@@ -484,7 +499,7 @@ final class TapeCapture {
     /// The deck stopped by itself. Either the tape ran out, or someone pressed stop,
     /// or the deck gave up on a bad stretch. Find out which.
     private func resolveStop(lastTimecode: String) -> StopResolution {
-        log("\(id): the deck stopped (last timecode \(lastTimecode)); checking whether this is the end of the tape.")
+        log("\(label): the deck stopped (last timecode \(lastTimecode)); checking whether this is the end of the tape.")
         // 1. Try to carry on playing.
         if deck.play() {
             let deadline = Date().addingTimeInterval(10)
@@ -498,7 +513,7 @@ final class TapeCapture {
                     if playingSince == nil { playingSince = Date() }
                     if Date().timeIntervalSince(playingSince!) >= 4 {
                         record.unexpectedStops += 1
-                        log("\(id): play resumed, so that was not the end of the tape. "
+                        log("\(label): play resumed, so that was not the end of the tape. "
                             + "A short stretch around \(lastTimecode) may be missing or repeated.")
                         journal.record("resumed_after_stop", ["last_timecode": lastTimecode])
                         return .resumed
@@ -592,9 +607,9 @@ final class TapeCapture {
     }
 
     private func rewindForStorage() {
-        log("\(id): rewinding.")
+        log("\(label): rewinding.")
         if case .failed(let why) = wind(rewind: true, timeout: 400) {
-            log("\(id): final rewind did not finish (\(why)).")
+            log("\(label): final rewind did not finish (\(why)).")
         }
     }
 
@@ -609,7 +624,7 @@ final class TapeCapture {
         segmentOpen = true
         record.segments.append(SegmentRecord(file: name, format: format,
                                              signalMode: String(format: "0x%02X", signalMode), startedAt: nowISO()))
-        library.saveTape(record)
+        library.saveTape(record, in: dir)
         journal.record("segment_start", ["file": name, "format": format.rawValue,
                                          "signal_mode": String(format: "0x%02X", signalMode)])
     }
@@ -630,7 +645,7 @@ final class TapeCapture {
         }
         record.segments[i].endedAt = nowISO()
         record.segments[i].endedBecause = reason
-        library.saveTape(record)
+        library.saveTape(record, in: dir)
         journal.record("segment_end", ["file": record.segments[i].file, "bytes": stats.bytes, "reason": reason,
                                        "dv_wrong_mode": stats.dv_wrong_mode, "dv_dropped": stats.dv_dropped,
                                        "dv_damaged": stats.dv_damaged])
@@ -671,6 +686,12 @@ final class TapeCapture {
         let tcAfter = Timecode(e.tc_after)?.description
         let dateBefore = recDateString(e.date_before)
         let dateAfter = recDateString(e.date_after)
+        if let date = dateAfter, let check = checkRecDate, !recDateChecked {
+            recDateChecked = true
+            wrongTape = check(date)
+            journal.record("tape_check", ["first_rec_date": date, "result": wrongTape ?? "ok"])
+            if let why = wrongTape { log("\(label): \(why)") }
+        }
 
         func closeRun(at offset: UInt64, timecode: String?, date: String?) {
             guard var run = record.segments[i].runs.last, run.endOffset == nil else { return }
@@ -694,7 +715,7 @@ final class TapeCapture {
                                                          startRecDate: dateAfter, reason: reason))
                 journal.record("timecode_run", ["offset": e.offset, "reason": reason, "from": tcBefore ?? "",
                                                 "to": tcAfter ?? "", "rec_date": dateAfter ?? ""])
-                if tcJump { log("\(id): timecode jumps \(tcBefore ?? "?") -> \(tcAfter ?? "?") (new recording run).") }
+                if tcJump { log("\(label): timecode jumps \(tcBefore ?? "?") -> \(tcAfter ?? "?") (new recording run).") }
             } else if dateJump {
                 record.segments[i].scenes.append(SceneRecord(offset: e.offset, timecode: tcAfter,
                                                              recDateBefore: dateBefore, recDate: dateAfter))
@@ -708,7 +729,7 @@ final class TapeCapture {
                                                      captureSeconds: e.t, timecodeBefore: tcBefore))
             journal.record("gap", ["offset": e.offset, "seconds": e.seconds, "t": e.t, "timecode_before": tcBefore ?? ""])
             if let warning = readMonitor.noteGap(now: Date()) { warnReadTrouble(warning, deck.stats()) }
-            log("\(id): no data for \(String(format: "%.1f", e.seconds)) s after \(tcBefore ?? "?") (blank or unreadable tape).")
+            log("\(label): no data for \(String(format: "%.1f", e.seconds)) s after \(tcBefore ?? "?") (blank or unreadable tape).")
 
         case CAVC_EV_ERROR_BURST:
             record.segments[i].errorBursts.append(ErrorBurstRecord(
@@ -716,11 +737,11 @@ final class TapeCapture {
                 timecodeStart: tcBefore, timecodeEnd: tcAfter))
             journal.record("error_burst", ["offset": e.offset, "offset_end": e.offset_end, "count": e.count,
                                            "t": e.t, "timecode_start": tcBefore ?? "", "timecode_end": tcAfter ?? ""])
-            log("\(id): \(e.count) error(s) between \(tcBefore ?? "?") and \(tcAfter ?? "?").")
+            log("\(label): \(e.count) error(s) between \(tcBefore ?? "?") and \(tcAfter ?? "?").")
 
         case CAVC_EV_STREAM_INFO:
             let s = deck.stats()
-            log("\(id): video \(s.width)x\(s.height) at \(String(format: "%.2f", s.frame_rate)) fps, "
+            log("\(label): video \(s.width)x\(s.height) at \(String(format: "%.2f", s.frame_rate)) fps, "
                 + "\(s.bit_rate / 1_000_000) Mbit/s; audio \(s.have_audio != 0 ? "yes" : "NO"); "
                 + "timecode stream \(s.have_aux != 0 ? "yes" : "NO").")
             journal.record("stream_info", ["width": s.width, "height": s.height, "frame_rate": s.frame_rate,
@@ -749,11 +770,11 @@ final class TapeCapture {
 
     private func warnReadTrouble(_ warning: String, _ s: cavc_stats) {
         let at = Timecode(s.tc)?.description ?? "unknown timecode"
-        let msg = "\(id): \(warning) near \(at). Dirty heads or damaged tape; consider stopping (Ctrl-C), "
+        let msg = "\(label): \(warning) near \(at). Dirty heads or damaged tape; consider stopping (Ctrl-C), "
             + "running a cleaning cassette, and capturing this tape again."
         log(msg)
         journal.record("read_trouble", ["timecode": at, "detail": warning])
-        onReadTrouble?("\(id): reading badly", msg)
+        onReadTrouble?("\(label): reading badly", msg)
     }
 
     private func showStatus(_ s: cavc_stats) {
@@ -762,7 +783,7 @@ final class TapeCapture {
         let date = recDateString(s.date) ?? "no rec date"
         let errors = errorTotal(s)
         let quiet = s.since_data > 2 ? String(format: "  NO DATA %.0fs", s.since_data) : ""
-        Log.shared.status("\(id) s\(String(format: "%02d", seg)) \(currentFormat.rawValue.uppercased())  tc \(tc)  rec \(date)  "
+        Log.shared.status("\(label) s\(String(format: "%02d", seg)) \(currentFormat.rawValue.uppercased())  tc \(tc)  rec \(date)  "
                           + "\(sizeString(s.bytes))  \(durationString(s.elapsed))  errors \(errors)\(quiet)")
     }
 }

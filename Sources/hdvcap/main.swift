@@ -6,6 +6,9 @@ let usage = """
 
     usage:
       hdvcap run [--yes] [--once] [--no-eject]   capture tapes one after another
+      hdvcap recapture [--yes] [--no-eject] <ID>...
+                                      capture tapes in the library again, in the order given;
+                                      each pass goes to <ID>/recapture-N/, the original is kept
       hdvcap status                   deck state and library summary
       hdvcap doctor                   check deck access, disk and notifications
       hdvcap eject                    eject the tape
@@ -60,6 +63,14 @@ func openLibrary() -> Library {
     }
 }
 
+/// Keeps the Mac awake for as long as this process lives.
+func keepAwake() {
+    let caffeinate = Process()
+    caffeinate.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+    caffeinate.arguments = ["-i", "-m", "-w", "\(ProcessInfo.processInfo.processIdentifier)"]
+    try? caffeinate.run()
+}
+
 func openDeck() -> Deck {
     do { return try Deck() }
     catch { fail("\(error)") }
@@ -73,14 +84,32 @@ case "run":
     let library = openLibrary()
     let deck = openDeck()
     installSignalHandlers()
-    // Keep the Mac awake for as long as this process lives.
-    let caffeinate = Process()
-    caffeinate.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-    caffeinate.arguments = ["-i", "-m", "-w", "\(ProcessInfo.processInfo.processIdentifier)"]
-    try? caffeinate.run()
+    keepAwake()
     let session = Session(config: config, library: library, deck: deck, assumeYes: yes, once: once, noEject: noEject)
     session.testLimit = testLimit
     exit(session.run())
+
+case "recapture":
+    let yes = flag("--yes"), noEject = flag("--no-eject")
+    let testLimit = option("--test-limit").flatMap(Double.init)
+    if let bad = args.first(where: { $0.hasPrefix("-") }) { fail("Unknown option: \(bad)\n\n\(usage)", code: 64) }
+    guard !args.isEmpty else { fail("Name the tapes to capture again, e.g. hdvcap recapture T060 T061", code: 64) }
+    let library = openLibrary()
+    // Accept T060, t060 or 60.
+    let ids: [String] = args.map { arg in
+        let digits = arg.uppercased().hasPrefix("T") ? String(arg.dropFirst()) : arg
+        guard let n = Int(digits) else { fail("Not a tape ID: \(arg)") }
+        let id = Library.tapeID(n)
+        guard library.loadTape(id) != nil else { fail("\(id) is not in the library at \(library.root.path).") }
+        return id
+    }
+    guard Set(ids).count == ids.count else { fail("A tape is named twice.") }
+    let deck = openDeck()
+    installSignalHandlers()
+    keepAwake()
+    let session = Session(config: config, library: library, deck: deck, assumeYes: yes, once: false, noEject: noEject)
+    session.testLimit = testLimit
+    exit(session.recapture(ids))
 
 case "status":
     let deck = openDeck()
@@ -95,7 +124,7 @@ case "status":
     if libraryOverride != nil || config.library != nil {
         let library = openLibrary()
         let ids = library.allTapeIDs()
-        let records = ids.compactMap(library.loadTape)
+        let records = ids.compactMap { library.loadTape($0) }
         let bytes = records.reduce(UInt64(0)) { $0 + $1.totalBytes }
         print("Library:    \(library.root.path)")
         print("Tapes:      \(ids.count) (\(records.filter { $0.status == .complete }.count) complete, "

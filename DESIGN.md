@@ -6,7 +6,8 @@ for current behaviour. Differences from this draft: the deck rejects remote ejec
 presses EJECT); "no cassette" reads `60 7F`; after 60 s of blank tape the tool
 fast-forwards watching the deck's timecode (readable during fast-forward and rewind) and either
 finishes at the physical end or resumes in a new segment just before the next recording;
-`recapture` and `clean` are not built (`cleaned` resets the counter).
+`recapture` captures whole tapes into `recapture-N/` folders (section 7); `clean` is not built
+(`cleaned` resets the counter).
 
 ## 1. What the hardware tests showed
 
@@ -45,7 +46,7 @@ Commands:
 
 - `hdvcap run` — the bulk loop: prompt for a tape, capture it, eject, notify, repeat.
 - `hdvcap status` — deck state and the library summary.
-- `hdvcap recapture T007 [--segment N]` — second pass over logged bad sections.
+- `hdvcap recapture T007 …` — another whole pass over tapes already in the library.
 - `hdvcap clean` — walk through a cleaning-cassette run and reset the counter.
 - `hdvcap doctor` — check deck, permission, `AVCAssistant`, disk space, notification delivery.
 
@@ -113,12 +114,19 @@ tape for a stream error.
   tape that cannot fit.
 - The Mac is kept awake for the whole run.
 
-## 7. Recapture (nice to have)
+## 7. Recapture
 
-Positioning uses fast wind plus the deck's timecode readout, lands early on purpose, and
-captures with generous overlap into `T007_r01_…` files next to the original. Merging is
-out of scope. On tapes with repeated timecode, the target is found by counting from the
-start of the tape (run index plus timecode), not by timecode alone.
+Built as a whole-tape pass. `hdvcap recapture T007 …` captures each tape exactly as `run`
+does, into `T007/recapture-N/`, a folder with the same layout as the tape folder. The
+original files are never moved or changed; a restart inside a pass archives into that
+pass's own `attempt-N/`. The first recording date read is checked against the dates the
+original logged, to catch the wrong cassette. Choosing the best parts of several passes is
+analysis, outside hdvcap.
+
+Not built: a partial pass over logged bad sections. It would position with fast wind plus
+the deck's timecode readout, land early on purpose and capture with generous overlap. On
+tapes with repeated timecode, the target would be found by counting from the start of the
+tape (run index plus timecode), not by timecode alone.
 
 ## 8. Notifications
 

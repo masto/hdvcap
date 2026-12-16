@@ -100,6 +100,10 @@ struct TapeRecord: Codable {
     var segments: [SegmentRecord] = []
     var unexpectedStops: Int = 0
     var blankSearches: [BlankSearchRecord]?
+    /// Set on a second or later pass over a tape: N for the files in `recapture-N/`.
+    var recapture: Int?
+    /// Head-running hours since the last cleaning when this capture started.
+    var headHoursSinceCleaning: Double?
 
     var totalBytes: UInt64 { segments.reduce(0) { $0 + $1.bytes } }
     var totalErrors: UInt64 {
@@ -146,14 +150,27 @@ final class Library {
 
     func tapeDir(_ id: String) -> URL { root.appendingPathComponent(id) }
 
-    func loadTape(_ id: String) -> TapeRecord? {
-        guard let data = try? Data(contentsOf: tapeDir(id).appendingPathComponent("tape.json")) else { return nil }
+    /// Where recapture N of a tape keeps its files: a folder laid out like the tape folder itself.
+    func recaptureDir(_ id: String, _ n: Int) -> URL { tapeDir(id).appendingPathComponent("recapture-\(n)") }
+
+    /// The recapture numbers that already have a folder, in order.
+    func recaptures(_ id: String) -> [Int] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: tapeDir(id).path)) ?? []
+        return names.compactMap { $0.hasPrefix("recapture-") ? Int($0.dropFirst("recapture-".count)) : nil }.sorted()
+    }
+
+    /// Reads the tape.json in `dir` (the tape folder unless given).
+    func loadTape(_ id: String, in dir: URL? = nil) -> TapeRecord? {
+        let url = (dir ?? tapeDir(id)).appendingPathComponent("tape.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(TapeRecord.self, from: data)
     }
 
-    func saveTape(_ record: TapeRecord) {
-        do { try writeDurably(try encodeJSON(record), to: tapeDir(record.id).appendingPathComponent("tape.json")) }
-        catch { log("Could not save tape.json for \(record.id): \(error.localizedDescription)") }
+    /// Writes the tape.json in `dir` (the tape folder unless given).
+    func saveTape(_ record: TapeRecord, in dir: URL? = nil) {
+        let url = (dir ?? tapeDir(record.id)).appendingPathComponent("tape.json")
+        do { try writeDurably(try encodeJSON(record), to: url) }
+        catch { log("Could not save \(url.path): \(error.localizedDescription)") }
     }
 
     /// Every tape folder in the library, in ID order.
@@ -170,19 +187,32 @@ final class Library {
         }
     }
 
+    /// Recaptures of a tape left "in-progress" by a crash or power cut are marked incomplete.
+    func closeInterruptedRecaptures(_ id: String) {
+        for n in recaptures(id) {
+            let dir = recaptureDir(id, n)
+            guard var r = loadTape(id, in: dir), r.status == .inProgress else { continue }
+            r.status = .incomplete
+            r.note = "Capture was interrupted (crash, kill or power loss); found at next start."
+            r.finishedAt = nowISO()
+            saveTape(r, in: dir)
+            log("\(id) recapture-\(n) was interrupted last time. Its partial files are kept.")
+        }
+    }
+
     func freeBytes() -> UInt64? {
         let values = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage.map { UInt64($0) }
     }
 
-    /// Moves the files of an earlier attempt aside so nothing is ever overwritten.
+    /// Moves the files of an earlier attempt in `dir` (a tape or recapture folder) aside so
+    /// nothing is ever overwritten. Recapture folders are left alone.
     /// Returns the attempt number the new capture should use.
-    func archiveAttempt(_ id: String) -> Int {
-        let dir = tapeDir(id)
+    func archiveAttempt(in dir: URL) -> Int {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(atPath: dir.path) else { return 1 }
         let previous = items.filter { $0.hasPrefix("attempt-") }.count
-        let files = items.filter { !$0.hasPrefix("attempt-") }
+        let files = items.filter { !$0.hasPrefix("attempt-") && !$0.hasPrefix("recapture-") }
         guard !files.isEmpty else { return previous + 1 }
         let dest = dir.appendingPathComponent("attempt-\(previous + 1)")
         try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
