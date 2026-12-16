@@ -41,6 +41,12 @@ Stop the session with Ctrl-C.
 Other commands: `status`, `doctor`, `cleaned` (reset the head-cleaning counter), `eject`,
 `config`, `notify-test`. `hdvcap help` lists the options.
 
+The cleaning reminder comes after 25 hours of head time (`hdvcap config --cleaning-hours <n>`).
+On the first 131-tape library, every tape that read badly came at 36–50 hours since the last
+cleaning.
+
+`tools/capture-audit/` checks a finished library for damage after the fact (see its README).
+
 ## What ends up in the library
 
 ```
@@ -65,7 +71,8 @@ recording dates), each **scene** (recording date jumps while timecode continues)
 | Situation | What happens |
 |---|---|
 | Crash, kill, power cut | The partial file stays playable. The next `hdvcap run` reports the interrupted tape and, if it is still in the deck, offers to capture it again; old files move to `attempt-N/`. |
-| Stream errors, dropouts | Logged with position; capture continues. |
+| Stream errors, dropouts | Logged with position; capture continues. On DV this includes blocks the deck flagged as unreadable off the tape (`dvDamagedFrames`, and `dvBadBlocksByHead` split by head, in `tape.json`). |
+| Tape reading badly | A high-priority notification suggests stopping to clean the heads. It fires when more than 10% of DV frames are damaged in 5 of the last 12 ten-second stretches, or when HDV data drops out 5 times in a minute. Capture continues either way. |
 | Blank stretches | Short ones are played through and logged as gaps. After 60 s of blank (no data and no timecode) the tool fast-forwards while watching the deck's timecode. If the tape runs out, the tape is complete. If a recording turns up, it rewinds into the blank just before it and captures on into a new segment. Each search is listed under `blankSearches` in `tape.json`. Change the threshold with `hdvcap config --blank-search <seconds>`; `0` plays every tape to its physical end. |
 | Deck stops by itself | The tool tries to resume, then checks whether the tape is really at its end. If not, the tape is marked incomplete. |
 | STOP or PAUSE pressed on the deck | Play resumes; the spot is logged. |
@@ -82,7 +89,7 @@ recording dates), each **scene** (recording date jumps while timecode continues)
   runs. If the deck reads timecode while no data arrives, the receiver is now restarted and
   the event is logged (`receiver_stalled`); that recovery has not been seen working on hardware.
 - Re-capturing logged bad sections.
-- Not yet seen on hardware: a badly damaged tape, the deck stopping mid-tape on its own,
+- Not yet seen on hardware: the deck stopping mid-tape on its own,
   a deck that goes into record, and an unplugged deck.
 
 ## Credits

@@ -50,6 +50,7 @@ final class Session {
                 let capture = TapeCapture(deck: deck, library: library, id: id)
                 capture.testLimit = testLimit
                 capture.blankSearchAfter = config.blankSearchSeconds
+                capture.onReadTrouble = { [notifier] title, body in notifier.send(title, body, priority: .high) }
                 outcome = capture.run()
                 record = capture.finalRecord
                 library.state.headSecondsSinceCleaning += capture.headSeconds

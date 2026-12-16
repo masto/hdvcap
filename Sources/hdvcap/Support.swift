@@ -129,7 +129,7 @@ struct Config: Codable {
     var ntfyTopic: String?
     var ntfyServer: String = "https://ntfy.sh"
     /// Head-running hours after which a cleaning reminder is shown.
-    var cleaningHours: Double = 50
+    var cleaningHours: Double = 25
     /// Seconds of blank tape after which the tool fast-forwards to look for more material.
     /// 0 turns the search off (every tape then plays to its physical end).
     var blankSearchSeconds: Double = 60
@@ -155,7 +155,7 @@ struct Config: Codable {
         library = try c.decodeIfPresent(String.self, forKey: .library)
         ntfyTopic = try c.decodeIfPresent(String.self, forKey: .ntfyTopic)
         ntfyServer = try c.decodeIfPresent(String.self, forKey: .ntfyServer) ?? "https://ntfy.sh"
-        cleaningHours = try c.decodeIfPresent(Double.self, forKey: .cleaningHours) ?? 50
+        cleaningHours = try c.decodeIfPresent(Double.self, forKey: .cleaningHours) ?? 25
         blankSearchSeconds = try c.decodeIfPresent(Double.self, forKey: .blankSearchSeconds) ?? 60
     }
 }

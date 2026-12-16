@@ -37,6 +37,9 @@ final class TapeCapture {
     var blankSearchAfter: Double = 60
     private var blankSearchCount = 0
     private let maxBlankSearches = 40
+    /// Called with (title, body) when the tape is reading badly; the session sends it to the phone.
+    var onReadTrouble: ((String, String) -> Void)?
+    private var readMonitor = ReadTroubleMonitor()
 
     init(deck: Deck, library: Library, id: String) {
         self.deck = deck
@@ -85,7 +88,7 @@ final class TapeCapture {
         journal.record("tape_end", ["status": record.status.rawValue, "note": record.note ?? "",
                                     "bytes": record.totalBytes, "errors": record.totalErrors])
         log("\(id): \(record.status.rawValue) — \(sizeString(record.totalBytes)) in \(record.segments.count) segment(s), "
-            + "\(record.totalErrors) stream error(s)" + (record.note.map { ". \($0)" } ?? "."))
+            + "\(record.totalErrors) error(s)" + (record.note.map { ". \($0)" } ?? "."))
 
         if case .complete = outcome { rewindForStorage() }
         return outcome
@@ -160,9 +163,12 @@ final class TapeCapture {
                 updateSegmentTotals(stats)
                 library.saveTape(record)
                 journal.record("checkpoint", ["bytes": stats.bytes, "timecode": Timecode(stats.tc)?.description ?? "",
-                                              "errors": stats.cc_errors + stats.sync_errors + stats.dv_dropped + stats.dv_corrupt])
+                                              "errors": errorTotal(stats)])
             }
             if now.timeIntervalSince(lastStatus) >= 1 { lastStatus = now; showStatus(stats) }
+            if let warning = readMonitor.update(stats, segment: record.segments.count, isDV: currentFormat == .dv, now: now) {
+                warnReadTrouble(warning, stats)
+            }
 
             // Say so when the picture runs out; the tape still plays to its physical end.
             if stats.bytes > 0, stats.since_data > 5, !dataStoppedLogged {
@@ -626,7 +632,8 @@ final class TapeCapture {
         record.segments[i].endedBecause = reason
         library.saveTape(record)
         journal.record("segment_end", ["file": record.segments[i].file, "bytes": stats.bytes, "reason": reason,
-                                       "dv_wrong_mode": stats.dv_wrong_mode, "dv_dropped": stats.dv_dropped])
+                                       "dv_wrong_mode": stats.dv_wrong_mode, "dv_dropped": stats.dv_dropped,
+                                       "dv_damaged": stats.dv_damaged])
     }
 
     private func updateSegmentTotals(_ s: cavc_stats) {
@@ -639,6 +646,10 @@ final class TapeCapture {
         record.segments[i].syncErrors = s.sync_errors
         record.segments[i].dvDroppedFrames = s.dv_dropped
         record.segments[i].dvCorruptFrames = s.dv_corrupt
+        if currentFormat == .dv {
+            record.segments[i].dvDamagedFrames = s.dv_damaged
+            record.segments[i].dvBadBlocksByHead = [s.dv_bad_blocks_a, s.dv_bad_blocks_b]
+        }
         if currentFormat == .hdv, s.width > 0 {
             record.segments[i].video = VideoInfo(width: Int(s.width), height: Int(s.height),
                                                  frameRate: s.frame_rate, bitRate: Int(s.bit_rate))
@@ -696,6 +707,7 @@ final class TapeCapture {
             record.segments[i].gaps.append(GapRecord(offset: e.offset, seconds: e.seconds,
                                                      captureSeconds: e.t, timecodeBefore: tcBefore))
             journal.record("gap", ["offset": e.offset, "seconds": e.seconds, "t": e.t, "timecode_before": tcBefore ?? ""])
+            if let warning = readMonitor.noteGap(now: Date()) { warnReadTrouble(warning, deck.stats()) }
             log("\(id): no data for \(String(format: "%.1f", e.seconds)) s after \(tcBefore ?? "?") (blank or unreadable tape).")
 
         case CAVC_EV_ERROR_BURST:
@@ -704,7 +716,7 @@ final class TapeCapture {
                 timecodeStart: tcBefore, timecodeEnd: tcAfter))
             journal.record("error_burst", ["offset": e.offset, "offset_end": e.offset_end, "count": e.count,
                                            "t": e.t, "timecode_start": tcBefore ?? "", "timecode_end": tcAfter ?? ""])
-            log("\(id): \(e.count) stream error(s) between \(tcBefore ?? "?") and \(tcAfter ?? "?").")
+            log("\(id): \(e.count) error(s) between \(tcBefore ?? "?") and \(tcAfter ?? "?").")
 
         case CAVC_EV_STREAM_INFO:
             let s = deck.stats()
@@ -731,11 +743,24 @@ final class TapeCapture {
         }
     }
 
+    private func errorTotal(_ s: cavc_stats) -> UInt64 {
+        s.cc_errors + s.sync_errors + s.dv_dropped + s.dv_corrupt + s.dv_damaged
+    }
+
+    private func warnReadTrouble(_ warning: String, _ s: cavc_stats) {
+        let at = Timecode(s.tc)?.description ?? "unknown timecode"
+        let msg = "\(id): \(warning) near \(at). Dirty heads or damaged tape; consider stopping (Ctrl-C), "
+            + "running a cleaning cassette, and capturing this tape again."
+        log(msg)
+        journal.record("read_trouble", ["timecode": at, "detail": warning])
+        onReadTrouble?("\(id): reading badly", msg)
+    }
+
     private func showStatus(_ s: cavc_stats) {
         let seg = record.segments.count
         let tc = Timecode(s.tc)?.description ?? "--:--:--:--"
         let date = recDateString(s.date) ?? "no rec date"
-        let errors = s.cc_errors + s.sync_errors + s.dv_dropped + s.dv_corrupt
+        let errors = errorTotal(s)
         let quiet = s.since_data > 2 ? String(format: "  NO DATA %.0fs", s.since_data) : ""
         Log.shared.status("\(id) s\(String(format: "%02d", seg)) \(currentFormat.rawValue.uppercased())  tc \(tc)  rec \(date)  "
                           + "\(sizeString(s.bytes))  \(durationString(s.elapsed))  errors \(errors)\(quiet)")

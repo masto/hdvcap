@@ -290,17 +290,26 @@ IOReturn DvFrameProc(DVFrameReceiveMessage msg, DVReceiveFrame *frame, void *ref
         tapecap::TapeMeta meta;
         bool haveMeta = tapecap::DvParseFrame(frame->pFrameData, frame->frameLen, &meta);
         if (msg == kDVFrameCorrupted) d->stats.dv_corrupt++;
+        tapecap::DvDamage damage;
+        tapecap::DvCountDamage(frame->pFrameData, frame->frameLen, &damage);
+        if (damage.blocks)
+        {
+            d->stats.dv_damaged++;
+            d->stats.dv_bad_blocks_a += damage.head[0];
+            d->stats.dv_bad_blocks_b += damage.head[1];
+        }
         if (d->fd >= 0 && !d->stats.write_errno && WriteAll(d, frame->pFrameData, frame->frameLen))
         {
             d->stats.bytes += frame->frameLen;
             d->stats.units++;
         }
         frame->pDVReceiver->releaseFrame(frame);
-        d->afterBatch(before, haveMeta ? &meta : nullptr, d->stats.dv_dropped + d->stats.dv_corrupt);
+        d->afterBatch(before, haveMeta ? &meta : nullptr,
+                      d->stats.dv_dropped + d->stats.dv_corrupt + d->stats.dv_damaged);
         return kIOReturnSuccess;
     }
     // Dropped frames count as errors but must not be mistaken for data arriving.
-    uint64_t errTotal = d->stats.dv_dropped + d->stats.dv_corrupt;
+    uint64_t errTotal = d->stats.dv_dropped + d->stats.dv_corrupt + d->stats.dv_damaged;
     if (errTotal > d->lastErrTotal && d->sawData)
     {
         if (!d->burstOpen)
