@@ -44,42 +44,8 @@ final class Session {
             }
             redo = nil
 
-            var outcome = TapeOutcome.incomplete("not started")
-            var record: TapeRecord?
-            for attempt in 1...3 {
-                let capture = TapeCapture(deck: deck, library: library, id: id)
-                capture.testLimit = testLimit
-                capture.blankSearchAfter = config.blankSearchSeconds
-                capture.onReadTrouble = { [notifier] title, body in notifier.send(title, body, priority: .high) }
-                outcome = capture.run()
-                record = capture.finalRecord
-                library.state.headSecondsSinceCleaning += capture.headSeconds
-                library.state.headSecondsTotal += capture.headSeconds
-                library.save()
-                guard case .restart(let why) = outcome else { break }
-                if attempt == 3 {
-                    outcome = .incomplete("Gave up after three attempts: \(why)")
-                } else {
-                    log("\(id): \(why) Capturing it again from the start; the partial files are kept.")
-                    notifier.send("\(id): starting over", why, priority: .high)
-                }
-            }
-            library.state.tapesSinceCleaning += 1
-            library.save()
-
-            let summary = record.map(summarize) ?? ""
-            switch outcome {
-            case .complete:
-                ejectTape()
-                notifier.send("\(id) done — swap tapes", summary)
-            case .incomplete(let why), .restart(let why):
-                ejectTape()
-                notifier.send("\(id) INCOMPLETE — swap tapes", "\(why)\n\(summary)", priority: .high)
-            case .fatal(let why):
-                log("Stopping: \(why)")
-                if !interrupted { notifier.send("hdvcap stopped at \(id)", why, priority: .urgent) }
-                return interrupted ? 130 : 1
-            }
+            let (outcome, record) = captureTape(id)
+            if let code = finishTape(id, outcome, record) { return code }
             if once { break }
             waitForRemoval()
         }
@@ -87,7 +53,107 @@ final class Session {
         return 0
     }
 
+    /// Captures tapes that are already in the library again, each into a new `recapture-N/`
+    /// folder next to the original files, which are never touched.
+    func recapture(_ ids: [String]) -> Int32 {
+        log("Deck: \(deck.vendor) \(deck.name). Library: \(library.root.path). Recapturing \(ids.joined(separator: ", ")).")
+        if config.ntfyTopic == nil { log("Phone notifications are off (no ntfy topic configured).") }
+
+        for (i, id) in ids.enumerated() {
+            if interrupted { break }
+            checkCleaning()
+            guard checkDiskSpace() else { return 1 }
+            library.closeInterruptedRecaptures(id)
+            let n = (library.recaptures(id).last ?? 0) + 1
+            guard waitForTape(id: id, isRedo: false, firstRound: i == 0, recapture: true) else { break }
+            let check = library.loadTape(id).flatMap(Session.recDateCheck)
+            if check == nil { log("\(id): the original capture has no recording dates, so the tape cannot be checked.") }
+            let (outcome, record) = captureTape(id, recapture: n, checkRecDate: check)
+            if let code = finishTape("\(id) recapture-\(n)", outcome, record) { return code }
+            if i < ids.count - 1 { waitForRemoval() }
+        }
+        log("Session ended.")
+        return 0
+    }
+
+    /// A check for a recapture: the first recording date read off the tape must be within
+    /// 30 minutes of a date the original capture logged (the start or end of a timecode run,
+    /// or either side of a scene change). Both passes start from the beginning of the tape, so
+    /// the right tape matches near its first date. It catches the wrong cassette in most cases;
+    /// one recorded the same day can still pass. Nil when the original has no dates (blank or
+    /// non-camera tape).
+    static func recDateCheck(_ original: TapeRecord) -> ((String) -> String?)? {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(identifier: "UTC")
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var logged: [String?] = []
+        for seg in original.segments {
+            for r in seg.runs { logged += [r.startRecDate, r.endRecDate] }
+            for sc in seg.scenes { logged += [sc.recDateBefore, sc.recDate] }
+        }
+        let dates = logged.compactMap { $0.flatMap(fmt.date(from:)) }
+        guard let first = dates.min(), let last = dates.max() else { return nil }
+        let id = original.id
+        return { seen in
+            guard let d = fmt.date(from: seen) else { return nil }
+            if dates.contains(where: { abs($0.timeIntervalSince(d)) <= 1800 }) { return nil }
+            return "This does not look like \(id): the first recording date on it is \(seen), but \(id) "
+                + "was recorded between \(fmt.string(from: first)) and \(fmt.string(from: last)). Stopping this tape."
+        }
+    }
+
     // MARK: - Steps
+
+    /// Captures one tape (or one recapture of it), starting over up to three times when the
+    /// transport was disturbed.
+    private func captureTape(_ id: String, recapture: Int? = nil,
+                             checkRecDate: ((String) -> String?)? = nil) -> (TapeOutcome, TapeRecord?) {
+        var outcome = TapeOutcome.incomplete("not started")
+        var record: TapeRecord?
+        let label = recapture.map { "\(id) recapture-\($0)" } ?? id
+        for attempt in 1...3 {
+            let capture = TapeCapture(deck: deck, library: library, id: id, recapture: recapture)
+            capture.testLimit = testLimit
+            capture.blankSearchAfter = config.blankSearchSeconds
+            capture.headHoursSinceCleaning = library.state.headSecondsSinceCleaning / 3600
+            capture.checkRecDate = checkRecDate
+            capture.onReadTrouble = { [notifier] title, body in notifier.send(title, body, priority: .high) }
+            outcome = capture.run()
+            record = capture.finalRecord
+            library.state.headSecondsSinceCleaning += capture.headSeconds
+            library.state.headSecondsTotal += capture.headSeconds
+            library.save()
+            guard case .restart(let why) = outcome else { break }
+            if attempt == 3 {
+                outcome = .incomplete("Gave up after three attempts: \(why)")
+            } else {
+                log("\(label): \(why) Capturing it again from the start; the partial files are kept.")
+                notifier.send("\(label): starting over", why, priority: .high)
+            }
+        }
+        library.state.tapesSinceCleaning += 1
+        library.save()
+        return (outcome, record)
+    }
+
+    /// Ejects the tape and sends the notification. Returns an exit code if the session must stop.
+    private func finishTape(_ label: String, _ outcome: TapeOutcome, _ record: TapeRecord?) -> Int32? {
+        let summary = record.map(summarize) ?? ""
+        switch outcome {
+        case .complete:
+            ejectTape()
+            notifier.send("\(label) done — swap tapes", summary)
+        case .incomplete(let why), .restart(let why):
+            ejectTape()
+            notifier.send("\(label) INCOMPLETE — swap tapes", "\(why)\n\(summary)", priority: .high)
+        case .fatal(let why):
+            log("Stopping: \(why)")
+            if !interrupted { notifier.send("hdvcap stopped at \(label)", why, priority: .urgent) }
+            return interrupted ? 130 : 1
+        }
+        return nil
+    }
 
     /// Tapes left "in-progress" by a crash or power cut are marked incomplete; the most
     /// recent one can be redone if it is still in the deck.
@@ -111,11 +177,12 @@ final class Session {
         return answer.isEmpty || answer == "y" ? last : nil
     }
 
-    private func waitForTape(id: String, isRedo: Bool, firstRound: Bool) -> Bool {
+    private func waitForTape(id: String, isRedo: Bool, firstRound: Bool, recapture: Bool = false) -> Bool {
         if deck.cassettePresent() == true {
             if isRedo || assumeYes { return true }
             if firstRound {
-                print("A tape is already in the deck. Label it \(id) and press Enter to capture it")
+                print(recapture ? "A tape is already in the deck. If it is \(id), press Enter to capture it again"
+                                : "A tape is already in the deck. Label it \(id) and press Enter to capture it")
                 print("(or type e and Enter to eject it): ", terminator: "")
                 let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? "e"
                 if answer.isEmpty || answer == "y" { return true }
@@ -123,7 +190,7 @@ final class Session {
                 waitForRemoval()
             }
         }
-        log("Next tape is \(id). Write \(id) on it and insert it.")
+        log(recapture ? "Next: insert tape \(id) to capture it again." : "Next tape is \(id). Write \(id) on it and insert it.")
         var announcedAt = Date()
         while !interrupted {
             if deck.isGone { log("The deck disappeared from the FireWire bus."); return false }

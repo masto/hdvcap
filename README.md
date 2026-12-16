@@ -47,6 +47,26 @@ cleaning.
 
 `tools/capture-audit/` checks a finished library for damage after the fact (see its README).
 
+## Capturing a tape again
+
+```
+hdvcap recapture T061 T060 T051
+```
+
+Clean the heads first (`hdvcap cleaned` afterwards). The command asks for each tape in
+turn and captures the whole tape the same way `run` does. Each pass goes into a new
+`recapture-N/` folder inside the tape's folder, laid out like the tape folder itself, and
+the original files are never touched. No new tape ID is used. Head time still counts
+towards the cleaning reminder, and `tape.json` records the head hours since cleaning at
+the start of each pass.
+
+As a check against the wrong cassette, the first recording date read off the tape must be
+within 30 minutes of a date logged for the original. If it isn't, that tape is stopped,
+ejected and marked incomplete, and the command moves on to the next tape. A tape recorded on
+the same day can still pass, and a tape whose original has no dates (blank, or not camera
+footage) is not checked. Choosing the best parts of several passes is left to analysis
+outside hdvcap.
+
 ## What ends up in the library
 
 ```
@@ -58,6 +78,7 @@ T001/
   events.jsonl            journal of everything that happened, one JSON object per line
   capture.log             the same story in plain text
   attempt-1/              files from an earlier, interrupted attempt (if any)
+  recapture-1/            a later pass over the same tape (`hdvcap recapture`), same layout
 ```
 
 A new **segment** starts when the tape's format changes, and after each blank stretch that
@@ -88,7 +109,8 @@ recording dates), each **scene** (recording date jumps while timecode continues)
 - In one test run the DV segments received no data; it did not happen again in four more
   runs. If the deck reads timecode while no data arrives, the receiver is now restarted and
   the event is logged (`receiver_stalled`); that recovery has not been seen working on hardware.
-- Re-capturing logged bad sections.
+- Re-capturing only the bad sections: `recapture` always captures the whole tape.
+- `recapture` has not yet been run on hardware.
 - Not yet seen on hardware: the deck stopping mid-tape on its own,
   a deck that goes into record, and an unplugged deck.
 

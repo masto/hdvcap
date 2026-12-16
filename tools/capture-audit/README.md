@@ -23,7 +23,9 @@ export HDVCAP_LIBRARY=/Volumes/HDV-Capture/library   # the default
 ./venv/bin/python report.py
 ```
 
-`ffmpeg` and `ffprobe` must be on the PATH. `runall.sh` scans three files at a time.
+`ffmpeg` and `ffprobe` must be on the PATH. `runall.sh` scans three files at a time. It scans only
+the original captures, not `recapture-N/` or `attempt-N/` folders, whose files have the same
+names; handling them is still to do.
 
 ## Reading the results
 
