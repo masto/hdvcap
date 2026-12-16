@@ -129,9 +129,13 @@ A failed notification is logged and never blocks capture.
 ## 9. Cleaning
 
 `library.json` tracks head-running time since the last cleaning. The reminder threshold is
-a setting. I have not yet confirmed Sony's figure for the M10; the related HVR manuals say
-to clean when the deck shows its dirty-head warning and to run the cleaning cassette for
-10 seconds. A sudden rise in stream errors on consecutive tapes also triggers the prompt.
+a setting, 25 hours by default. The first full run used 50 hours, and every tape with read
+trouble came at 36–50 hours, so 50 was too late. The related HVR manuals say to clean when
+the deck shows its dirty-head warning and to run the cleaning cassette for 10 seconds.
+
+While a tape plays, `ReadTroubleMonitor` warns once per tape when the tape is reading badly:
+on DV, from the deck's per-block error flags (STA); on HDV, from repeated data gaps. The
+warning goes out as a notification so the operator can stop, clean and recapture.
 
 ## 10. Build order
 

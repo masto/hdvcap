@@ -70,6 +70,10 @@ struct SegmentRecord: Codable {
     var syncErrors: UInt64 = 0
     var dvDroppedFrames: UInt64 = 0
     var dvCorruptFrames: UInt64 = 0
+    /// DV frames with blocks the deck flagged as unreadable off tape (absent in older records).
+    var dvDamagedFrames: UInt64?
+    /// Those unreadable blocks split by head: even DIF sequences, then odd.
+    var dvBadBlocksByHead: [UInt64]?
     var runs: [RunRecord] = []
     var scenes: [SceneRecord] = []
     var errorBursts: [ErrorBurstRecord] = []
@@ -99,7 +103,9 @@ struct TapeRecord: Codable {
 
     var totalBytes: UInt64 { segments.reduce(0) { $0 + $1.bytes } }
     var totalErrors: UInt64 {
-        segments.reduce(0) { $0 + $1.continuityErrors + $1.syncErrors + $1.dvDroppedFrames + $1.dvCorruptFrames }
+        segments.reduce(0) {
+            $0 + $1.continuityErrors + $1.syncErrors + $1.dvDroppedFrames + $1.dvCorruptFrames + ($1.dvDamagedFrames ?? 0)
+        }
     }
     var totalCaptureSeconds: Double { segments.reduce(0) { $0 + $1.captureSeconds } }
 }

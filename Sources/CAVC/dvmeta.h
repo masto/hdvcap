@@ -73,6 +73,18 @@ struct HdvStats
 // true if either a recording date/time or a timecode was decoded.
 bool DvParseFrame(const uint8_t *data, size_t len, TapeMeta *out);
 
+// Read damage in one DV frame. The deck sets the STA nibble (upper half of byte 3)
+// of every video DIF block it could not read off the tape; the FireWire transfer
+// itself is fine, so these never show up as dropped or corrupt frames. The two
+// video heads read alternate DIF sequences: head[0] counts flagged blocks in the
+// even sequences, head[1] in the odd ones. A one-sided count suggests a clogged head.
+struct DvDamage
+{
+    int blocks = 0;          // flagged video blocks (a whole NTSC frame has 1350)
+    int head[2] = {0, 0};
+};
+void DvCountDamage(const uint8_t *data, size_t len, DvDamage *out);
+
 // Streaming parser for HDV (MPEG-2 Transport Stream). Feed it whole 188-byte
 // TS packets as they arrive; it tracks PAT/PMT, locates the Sony HDV-AUX
 // stream, and keeps the most recently decoded metadata. Single-threaded: only

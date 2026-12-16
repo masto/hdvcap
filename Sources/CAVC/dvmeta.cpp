@@ -104,6 +104,25 @@ bool DvParseFrame(const uint8_t *data, size_t len, TapeMeta *out)
     return out->haveDate || out->haveTc;
 }
 
+void DvCountDamage(const uint8_t *data, size_t len, DvDamage *out)
+{
+    *out = DvDamage{};
+    size_t sequences = len / DIF_SEQUENCE_SIZE;
+    for (size_t sq = 0; sq < sequences; sq++)
+    {
+        const uint8_t *seq = data + sq * DIF_SEQUENCE_SIZE;
+        for (size_t b = 0; b < DIF_SEQUENCE_SIZE; b += DIF_BLOCK_SIZE)
+        {
+            const uint8_t *blk = seq + b;
+            if ((blk[0] >> 5) == 4 && (blk[3] >> 4) != 0)   // video block with STA set
+            {
+                out->blocks++;
+                out->head[sq & 1]++;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HDV (MPEG-2 TS) parsing — Sony AUX stream
 // ---------------------------------------------------------------------------

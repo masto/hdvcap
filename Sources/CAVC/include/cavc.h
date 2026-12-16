@@ -42,6 +42,9 @@ typedef struct {
     uint64_t sync_errors;      // HDV: packets not starting with 0x47
     uint64_t dv_dropped;       // DV: frames the receiver dropped
     uint64_t dv_corrupt;       // DV: frames flagged corrupt (still written)
+    uint64_t dv_damaged;       // DV: frames with video blocks the deck could not read off tape
+    uint64_t dv_bad_blocks_a;  // DV: unreadable video blocks in even DIF sequences (one head)
+    uint64_t dv_bad_blocks_b;  // DV: unreadable video blocks in odd DIF sequences (the other head)
     uint64_t dv_wrong_mode;    // DV: packets in a different DV mode than expected
     uint64_t pictures;         // HDV: coded video frames seen
     uint64_t gops;             // HDV: GOP headers seen
