@@ -5,3 +5,9 @@ probe/build/
 vendor/
 library/
 library-test/
+reports/
+tools/capture-audit/venv/
+tools/capture-audit/out/
+tools/capture-audit/*.json
+tools/capture-audit/*.txt
+tools/capture-audit/run.log
