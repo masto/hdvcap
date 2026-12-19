@@ -27,6 +27,19 @@ export HDVCAP_LIBRARY=/Volumes/HDV-Capture/library   # the default
 the original captures, not `recapture-N/` or `attempt-N/` folders, whose files have the same
 names; handling them is still to do.
 
+## Comparing recaptures
+
+```sh
+./compare.py T060 T124      # the original against each recapture-N/, matched on timecode
+```
+
+For DV it reports damaged and heavily damaged frames per pass, how much damage each recapture
+fixed or added, and what taking the best pass for every frame would leave. For HDV it reports
+the seconds of timecode each pass lacks and where its continuity errors fall; a pass that has
+every second the others have needs no stitching. It needs `clang++`: `tcmap` is built on first
+use from `tcmap.cpp` and hdvcap's `Sources/CAVC/dvmeta.cpp`, and its maps are cached in
+`out/maps/`.
+
 ## Reading the results
 
 - HDV recording boundaries normally show 1–3 corrupt frames, about 5–7 continuity errors and a
