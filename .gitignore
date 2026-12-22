@@ -14,3 +14,4 @@ tools/capture-audit/*.json
 tools/capture-audit/*.txt
 tools/capture-audit/run.log
 tools/capture-audit/tcmap
+.boost/

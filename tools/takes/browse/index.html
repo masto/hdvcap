@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tapes</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Tapes</h1>
+  <input id="search" type="search" placeholder="Search labels, notes, dates (2005-08), #tags…  ( / )" autocomplete="off">
+  <button id="next-untitled" title="Jump to the next event without a title">Next untitled event →</button>
+  <span id="progress" class="muted"></span>
+  <span id="save-status" class="muted"></span>
+</header>
+<div class="layout">
+  <nav id="tapes" aria-label="Tapes">
+    <div class="tapes-head">
+      <label class="muted">Sort <select id="sort"><option value="id">by tape</option><option value="date">by date</option></select></label>
+    </div>
+    <ol id="tape-list"></ol>
+  </nav>
+  <main>
+    <section class="player">
+      <div class="screen">
+        <video id="video" playsinline preload="metadata"></video>
+        <div id="no-preview" class="no-preview" hidden></div>
+      </div>
+      <div class="controls">
+        <button id="prev" title="Previous take (k)">⏮</button>
+        <button id="play" title="Play / pause (space)">▶︎</button>
+        <button id="next" title="Next take (j)">⏭</button>
+        <span id="now" class="now"></span>
+        <span class="spacer"></span>
+        <label title="Keep playing into the next take, like the tape"><input type="checkbox" id="through"> Play through</label>
+        <label>Speed <select id="speed"><option>1</option><option>1.5</option><option>2</option><option>3</option></select></label>
+        <button id="iina" title="Open the original from this take in IINA">Open original in IINA</button>
+      </div>
+    </section>
+    <section id="content"></section>
+  </main>
+</div>
+<footer class="keys muted">
+  j/k next/previous take · space play · ←/→ 5 s (shift 30 s) · t event title · n take note · s star · d event done · / search · esc leave a field
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

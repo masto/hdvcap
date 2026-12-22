@@ -198,13 +198,15 @@ def pick_source(tape_dir, preferred):
     return tape_dir if name in (None, "original") else tape_dir / name
 
 
-def load_tape(tape_dir, source, library):
+def load_tape(tape_dir, source, library, files):
     takes = []
     for seg in json.loads((source / "tape.json").read_text())["segments"]:
         if not seg["runs"]:
             continue
         path = source / seg["file"]
         clock = (DvClock if seg["format"] == "dv" else HdvClock)(path, path.stat().st_size)
+        files.append(dict(file=str(path.relative_to(library)), tape=tape_dir.name, format=seg["format"],
+                          bytes=path.stat().st_size, length=round(clock.end, 3), streamStart=round(clock.zero, 3)))
         for t in takes_of(seg, clock):
             t["file"], t["zero"] = str(path.relative_to(library)), clock.zero
             takes.append(t)
@@ -234,7 +236,7 @@ def playlist(takes, library):
     return "\n".join(lines) + "\n"
 
 
-def catalog(by_tape):
+def catalog(by_tape, files, library):
     iso = lambda d: d.isoformat(sep=" ") if d else None
     takes, events = [], {}
     for tape, ts in by_tape.items():
@@ -250,7 +252,7 @@ def catalog(by_tape):
     for e in events.values():
         dates = e.pop("dates")
         e.update(length=round(e["length"], 3), date=iso(min(dates, default=None)), dateEnd=iso(max(dates, default=None)))
-    return dict(version=1, takes=takes, events=list(events.values()))
+    return dict(version=1, library=str(library), files=files, takes=takes, events=list(events.values()))
 
 
 def write(path, text):
@@ -274,13 +276,13 @@ def main():
     if not tapes:
         ap.error(f"no tapes in {library}")
     # Everything is computed before anything is written.
-    by_tape = {}
+    by_tape, files = {}, []
     for d in tapes:
         try:
-            by_tape[d.name] = load_tape(d, pick_source(d, preferred), library)
+            by_tape[d.name] = load_tape(d, pick_source(d, preferred), library, files)
         except (ValueError, OSError) as e:
             sys.exit(f"{d.name}: {e}")
-    cat = catalog(by_tape)
+    cat = catalog(by_tape, files, library)
     lists = {t: playlist(ts, library) for t, ts in by_tape.items() if ts}
     (out / "playlists").mkdir(parents=True, exist_ok=True)
     for t, text in lists.items():
