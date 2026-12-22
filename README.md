@@ -46,6 +46,7 @@ On the first 131-tape library, every tape that read badly came at 36–50 hours 
 cleaning.
 
 `tools/capture-audit/` checks a finished library for damage after the fact (see its README).
+`tools/takes/` splits the tapes into takes and events and writes IINA playlists (see its README).
 
 ## Capturing a tape again
 

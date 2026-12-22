@@ -5,6 +5,8 @@ probe/build/
 vendor/
 library/
 library-test/
+/catalog/
+dist/
 reports/
 tools/capture-audit/venv/
 tools/capture-audit/out/
