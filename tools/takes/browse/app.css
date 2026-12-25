@@ -39,6 +39,17 @@ main { overflow-y: auto; min-height: 0; }
 .screen { position: relative; background: #000; display: flex; justify-content: center; }
 video { display: block; height: 46vh; max-width: 100%; background: #000; }
 .no-preview { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 20px; }
+.scrub { position: relative; height: 14px; margin: 8px 14px 0; cursor: pointer; touch-action: none; }
+.scrub::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 6px; background: var(--panel2); border-radius: 3px; }
+.scrub .segs, .scrub .played { position: absolute; top: 4px; height: 6px; left: 0; }
+.scrub .segs { right: 0; }
+.scrub .seg { position: absolute; top: 0; bottom: 0; background: #3a3f46; border-left: 1px solid var(--bg); box-sizing: border-box; }
+.scrub .seg.current { background: #4d6585; }
+.scrub .played { background: var(--accent); opacity: .55; border-radius: 3px 0 0 3px; pointer-events: none; }
+.scrub .head { position: absolute; top: 0; width: 3px; height: 14px; margin-left: -1.5px; background: var(--accent); border-radius: 2px; pointer-events: none; }
+.scrub .tip { position: absolute; bottom: 18px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px; pointer-events: none; z-index: 3; white-space: nowrap; font-size: 12px; text-align: center; }
+.scrub .tip-text { margin-top: 3px; font-variant-numeric: tabular-nums; }
 .controls { display: flex; align-items: center; gap: 8px; padding: 6px 14px; }
 .controls label { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .now { font-variant-numeric: tabular-nums; }

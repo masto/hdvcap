@@ -27,10 +27,15 @@
         <video id="video" playsinline preload="metadata"></video>
         <div id="no-preview" class="no-preview" hidden></div>
       </div>
+      <div id="scrub" class="scrub" hidden>
+        <div class="segs"></div><div class="played"></div><div class="head"></div>
+        <div class="tip" hidden><div class="tip-thumb"></div><div class="tip-text"></div></div>
+      </div>
       <div class="controls">
         <button id="prev" title="Previous take (k)">⏮</button>
         <button id="play" title="Play / pause (space)">▶︎</button>
         <button id="next" title="Next take (j)">⏭</button>
+        <span id="time" class="now muted"></span>
         <span id="now" class="now"></span>
         <span class="spacer"></span>
         <label title="Keep playing into the next take, like the tape"><input type="checkbox" id="through"> Play through</label>
@@ -42,7 +47,7 @@
   </main>
 </div>
 <footer class="keys muted">
-  j/k next/previous take · space play · ←/→ 5 s (shift 30 s) · t event title · n take note · s star · d event done · / search · esc leave a field
+  j/k next/previous take · J/K next/previous tape · space play · ←/→ 5 s (shift 30 s) · t event title · n take note · s star · d event done · / search · esc leave a field
 </footer>
 <script src="app.js"></script>
 </body>
