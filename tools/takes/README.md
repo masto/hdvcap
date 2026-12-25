@@ -76,8 +76,10 @@ play the next item automatically.
 `browse.py` serves the catalog on 127.0.0.1 only. Pick a tape, then work through its events: give
 each a title, notes and `#tags`, and mark it done; takes can have a note and a star. Search covers
 tape labels, titles, notes, dates (`2005-08`) and IDs; "Next untitled event" jumps to the next
-event without a title. Long takes have an overview with a frame every 20 s. Keys: j/k next and
-previous take, space play, ←/→ 5 s (shift 30 s), t event title, n take note, s star, d done,
+event without a title. Long takes have an overview with a frame every 20 s. The scrubber under
+the video spans the whole recording, with each take as a segment; hovering shows the frame, take
+and clock time at that point. Keys: j/k next and
+previous take, J/K next and previous tape (in the list's order), space play, ←/→ 5 s (shift 30 s), t event title, n take note, s star, d done,
 / search.
 
 "Play through" keeps playing into the next take, like the tape; turned off, playback stops at

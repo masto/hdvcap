@@ -195,6 +195,13 @@ function openTape(id, takeId, autoplay = false) {
   else $("main").scrollTop = 0;
 }
 
+// Next or previous tape, in the order the tape list shows.
+function stepTape(d) {
+  const ids = [...document.querySelectorAll("#tape-list li")].map((li) => li.dataset.tape);
+  const i = cur.tape ? ids.indexOf(cur.tape) + d : 0;
+  if (i >= 0 && i < ids.length) openTape(ids[i], null, !video.paused);
+}
+
 function renderTape(t) {
   const info = S.tapes[t.id] || {};
   const head = el("div", { className: "tape-head" },
@@ -277,6 +284,7 @@ function play(t, at = t.start, autoplay = true) {
   location.replace(`#${t.tape}/${t.id}`);
   if (!m) {
     video.removeAttribute("src"); video.load(); playingFile = null;
+    renderScrub();
     $("#no-preview").hidden = false;
     $("#no-preview").textContent = `No preview of ${t.file} yet. Run previews.py` + (S.originals ? ", or open the original in IINA." : ".");
     return;
@@ -290,6 +298,7 @@ function play(t, at = t.start, autoplay = true) {
   if (playingFile !== t.file) {
     playingFile = t.file;
     video.src = "/c/" + encodeURI(m.preview);
+    renderScrub();
     video.addEventListener("loadedmetadata", seek, { once: true });
   } else seek();
 }
@@ -298,11 +307,14 @@ function setCurrent(t) {
   document.querySelector(".take.current")?.classList.remove("current");
   cur.take = t;
   document.querySelector(`.take[data-take="${t.id}"]`)?.classList.add("current");
+  scrub.querySelector(".seg.current")?.classList.remove("current");
+  scrub.querySelector(`.seg[data-take="${t.id}"]`)?.classList.add("current");
   const d = parseDate(t.date);
   $("#now").textContent = `${t.id} · ${d ? day(d) + " " + clock(d) : "no date"} · ${dur(t.length)}`;
 }
 function videoTime() { const m = S.previews[playingFile]; return m ? video.currentTime - m.videoStart : 0; }
 video.addEventListener("timeupdate", () => {
+  updateScrub();
   if (!playingFile || !cur.take) return;
   const t = videoTime();
   const take = takesByFile.get(playingFile)?.filter((x) => x.start <= t + 0.01).pop();
@@ -394,6 +406,76 @@ $("#next-untitled").onclick = () => {
   if (e) { openTape(e.tape, e.takes[0], true); document.querySelector(`[data-event="${e.id}"] .event-title`)?.focus(); }
 };
 
+// ---------------------------------------------------------------- scrubber
+// Spans the whole preview file; each take is a segment, so take boundaries are
+// visible and hovering shows the thumbnail at that point.
+
+const scrub = $("#scrub");
+function takeAt(file, t) { return takesByFile.get(file)?.filter((x) => x.start <= t + 0.01).pop(); }
+function renderScrub() {
+  const m = S.previews[playingFile];
+  scrub.hidden = !m;
+  const segs = scrub.querySelector(".segs");
+  segs.replaceChildren();
+  if (!m) return;
+  for (const t of takesByFile.get(playingFile) || []) {
+    segs.append(el("div", { className: "seg" + (t === cur.take ? " current" : ""), dataset: { take: t.id },
+      style: { left: `${100 * t.start / m.length}%`, width: `${100 * t.length / m.length}%` } }));
+  }
+  updateScrub();
+}
+function updateScrub(t = videoTime()) {
+  const m = S.previews[playingFile];
+  if (!m) { $("#time").textContent = ""; return; }
+  const f = `${Math.min(100, Math.max(0, 100 * t / m.length))}%`;
+  scrub.querySelector(".played").style.width = f;
+  scrub.querySelector(".head").style.left = f;
+  $("#time").textContent = `${dur(t)} / ${dur(m.length)}`;
+}
+function seekTo(t) {
+  const m = S.previews[playingFile];
+  if (!m) return;
+  t = Math.min(m.length - 0.05, Math.max(0, t));
+  const take = takeAt(playingFile, t);
+  if (take && take !== cur.take) { setCurrent(take); scrollToTake(take); location.replace(`#${take.tape}/${take.id}`); }
+  video.currentTime = t + m.videoStart;
+  updateScrub(t);
+}
+function scrubTime(e) {
+  const r = scrub.getBoundingClientRect();
+  return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * S.previews[playingFile].length;
+}
+let dragging = false, wasPlaying = false;
+scrub.addEventListener("pointerdown", (e) => {
+  if (!playingFile) return;
+  dragging = true; wasPlaying = !video.paused;
+  video.pause();
+  scrub.setPointerCapture(e.pointerId);
+  seekTo(scrubTime(e));
+});
+scrub.addEventListener("pointermove", (e) => {
+  if (!playingFile) return;
+  const t = scrubTime(e), take = takeAt(playingFile, t), tip = scrub.querySelector(".tip");
+  tip.hidden = false;
+  tip.querySelector(".tip-thumb").replaceChildren(thumb(playingFile, t, 72));
+  const d = take && parseDate(take.date);
+  const at = d ? new Date(d.getTime() + (t - take.start) * 1000) : null;
+  tip.querySelector(".tip-text").textContent = `${take ? take.id + " · " : ""}${at ? clock(at) + ":" + pad(at.getSeconds()) + " · " : ""}${dur(t)}`;
+  const w = scrub.getBoundingClientRect().width, x = e.clientX - scrub.getBoundingClientRect().left;
+  tip.style.left = `${Math.min(w - tip.offsetWidth / 2, Math.max(tip.offsetWidth / 2, x))}px`;
+  if (dragging) seekTo(t);
+});
+scrub.addEventListener("pointerleave", () => { if (!dragging) scrub.querySelector(".tip").hidden = true; });
+const endDrag = (e) => {
+  if (!dragging) return;
+  dragging = false;
+  if (!scrub.matches(":hover")) scrub.querySelector(".tip").hidden = true;
+  if (wasPlaying) video.play().catch(() => {});
+};
+scrub.addEventListener("pointerup", endDrag);
+scrub.addEventListener("pointercancel", endDrag);
+video.addEventListener("seeked", () => updateScrub());
+
 // ---------------------------------------------------------------- keyboard
 
 document.addEventListener("keydown", (e) => {
@@ -403,9 +485,10 @@ document.addEventListener("keydown", (e) => {
   const sec = (k) => document.querySelector(`[data-event="${cur.take?.event}"] ${k}`);
   const act = {
     j: () => step(1), ArrowDown: () => step(1), k: () => step(-1), ArrowUp: () => step(-1),
+    J: () => stepTape(1), K: () => stepTape(-1),
     " ": () => $("#play").click(),
-    ArrowLeft: () => (video.currentTime -= e.shiftKey ? 30 : 5),
-    ArrowRight: () => (video.currentTime += e.shiftKey ? 30 : 5),
+    ArrowLeft: () => seekTo(videoTime() - (e.shiftKey ? 30 : 5)),
+    ArrowRight: () => seekTo(videoTime() + (e.shiftKey ? 30 : 5)),
     t: () => sec(".event-title")?.focus(),
     n: () => document.querySelector(`.take[data-take="${cur.take?.id}"] .take-note`)?.focus(),
     s: () => cur.take && toggleStar(cur.take),
